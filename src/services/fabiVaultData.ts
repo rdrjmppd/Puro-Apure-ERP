@@ -9,11 +9,12 @@
  * ============================================================================
  */
 
-export type FabiRole = 'SUPERADMIN' | 'ADMIN' | 'OBRERO' | 'USUARIO';
+export type FabiRole = 'SUPERADMIN' | 'ADMIN' | 'VENDEDOR' | 'OBRERO' | 'USUARIO';
 
 export type FabiVaultModuleId =
   | 'DASHBOARD'
   | 'INVENTARIOS'
+  | 'VENTAS_COBRANZA'
   | 'FINANZAS'
   | 'COMPRAS_CXP'
   | 'CRM'
@@ -75,7 +76,7 @@ export interface FabiVaultModuleDoc {
   roleFaqs: FabiVaultRoleFaq[];
 }
 
-export const FABI_VAULT_VERSION = 'v3.0-vault-10-modulos';
+export const FABI_VAULT_VERSION = 'v3.1-vault-11-modulos';
 
 export const FABI_VAULT_MODULES: Record<FabiVaultModuleId, FabiVaultModuleDoc> = {
   // ==========================================================================
@@ -352,6 +353,128 @@ export const FABI_VAULT_MODULES: Record<FabiVaultModuleId, FabiVaultModuleDoc> =
           'En **Cerdos**: ciclo máximo de 150 días; en Adquisición Externa el ciclo restante es `150 - edad inicial`, aplicando merma configurable (base 18 kg) sobre el peso bruto.',
         ],
         nextAction: 'Abre la pestaña de la especie en **"Inventarios & Granja"** para ver el ciclo restante de tus lotes activos.',
+      },
+    ],
+  },
+
+  // ==========================================================================
+  // 2B. VENTAS Y COBRANZA COMERCIAL (ROL VENDEDOR + SEGUIMIENTO ADMIN EN CRM)
+  // ==========================================================================
+  VENTAS_COBRANZA: {
+    id: 'VENTAS_COBRANZA',
+    title: 'Ventas y Cobranza Comercial',
+    appModuleKeys: ['VENTAS_COBRANZA'],
+    allowedRoles: ['SUPERADMIN', 'ADMIN', 'VENDEDOR'],
+    restrictedToAdmin: false,
+    summary:
+      'Registra ventas comerciales con detección automática de cliente de primera vez o recurrente, generación automática del plan de pagos (contado, crédito o cuotas), registro de cobros con comprobante opcional, cálculo automático de atrasos y agenda de visitas y llamadas con soporte offline.',
+    keywords: [
+      'ventas', 'venta', 'cobranza', 'cobro', 'cobros', 'vendedor', 'cliente primera vez',
+      'cliente recurrente', 'cuota', 'cuotas', 'plan de pagos', 'contado', 'credito',
+      'agenda de cobranza', 'visita planificada', 'llamada planificada', 'comprobante',
+      'atrasado', 'cobrado al dia', 'saldo pendiente', 'cartera comercial',
+    ],
+    flows: [
+      {
+        name: 'Registrar una venta comercial con plan de pagos automático',
+        roles: ['VENDEDOR', 'ADMIN', 'SUPERADMIN'],
+        steps: [
+          'Abre **"Ventas y Cobranza"** en el menú lateral y entra a la pestaña **"Registrar Venta"**.',
+          'Busca al cliente en el directorio básico (nombre y RIF/cédula, sin saldos) o registra un cliente nuevo; el sistema marca automáticamente **Primera Vez** o **Recurrente**.',
+          'Ingresa el producto y precio unitario en USD manualmente (la lista oficial de precios está **pendiente de confirmar**), cantidad y fecha de venta.',
+          'Elige la modalidad obligatoria (**De Contado**, **A Crédito** con fecha de vencimiento, o **Por Cuotas** con inicial opcional y número de cuotas); el plan de pagos se genera automáticamente.',
+          'Pulsa **"Guardar Venta"**: quedan grabados automáticamente vendedor, fecha/hora y condiciones sin edición posterior.',
+        ],
+        nextAction: 'Verifica el plan de cuotas generado en la pestaña **"Mis Ventas y Cobros"**.',
+      },
+      {
+        name: 'Registrar un cobro y adjuntar comprobante opcional',
+        roles: ['VENDEDOR', 'ADMIN', 'SUPERADMIN'],
+        steps: [
+          'En **"Ventas y Cobranza" → "Mis Ventas y Cobros"**, ubica la venta pendiente y pulsa **"Registrar Cobro"**.',
+          'Selecciona la cuota o pago correspondiente, ingresa el monto cobrado en USD, fecha/hora y el medio de cobro del ERP.',
+          'Opcionalmente añade el número de referencia y carga la foto o PDF del comprobante (máx. 5 MB).',
+          'Guarda el cobro: el sistema calcula automáticamente si quedó **Cobrado al día** o **Atrasado** comparando la fecha real contra la fecha planificada.',
+        ],
+        nextAction: 'Revisa el saldo pendiente actualizado o programa el próximo seguimiento en **"Agenda de Cobranza"**.',
+      },
+      {
+        name: 'Planificar y registrar visitas o llamadas de cobranza',
+        roles: ['VENDEDOR', 'ADMIN', 'SUPERADMIN'],
+        steps: [
+          'Abre la pestaña **"Agenda de Cobranza"** dentro de **"Ventas y Cobranza"**.',
+          'Elige **Visita Planificada** o **Llamada Planificada**, selecciona cliente, fecha y resultado esperado.',
+          'Cuando realices la gestión, actualiza el estado y resultado real; funciona incluso sin internet y sincroniza sin duplicados al volver la señal.',
+        ],
+        nextAction: 'Mantén al día tus visitas y llamadas para que la administración vea tu evolución en CRM.',
+      },
+    ],
+    fields: [
+      { name: 'Condición del Cliente', meaning: 'Detectada automáticamente por el sistema: PRIMERA_VEZ (cliente nuevo) o RECURRENTE (ya registrado en la plataforma o con ventas previas).' },
+      { name: 'Producto y Precio Unitario (USD)', meaning: 'Carga manual por el vendedor (catálogo oficial de productos y precios pendiente de confirmar).' },
+      { name: 'Modalidad de Venta', meaning: 'Campo obligatorio: CONTADO, CREDITO (con fecha de vencimiento) o CUOTAS (con número de cuotas, fechas y monto inicial opcional).' },
+      { name: 'Estado del Pago Planificado', meaning: 'PENDIENTE, COBRADO_AL_DIA o ATRASADO (calculado automáticamente comparando fecha real de cobro vs. fecha planificada).' },
+      { name: 'Comprobante y Referencia', meaning: 'Referencia bancaria opcional y archivo adjunto opcional (imagen o PDF hasta 5 MB).' },
+    ],
+    frequentErrors: [
+      {
+        id: 'ventas_immutable_fields',
+        symptom: 'No puedo editar el producto, precio o fecha de una venta ya guardada',
+        keywords: ['no puedo editar venta', 'editar venta', 'modificar venta', 'campos bloqueados venta'],
+        probableCause: 'Por trazabilidad comercial y reglas de Firestore, los datos base de la venta (vendedor, fecha/hora, cliente, condición, qué vendió y cómo lo vendió) no son editables por el vendedor una vez guardados.',
+        solutionSteps: [
+          'Verifica el detalle exacto en el modal de trazabilidad de la venta.',
+          'Si cometiste un error de carga, comunícalo a un **ADMIN** o **SUPERADMIN** para su revisión desde el módulo **CRM → Seguimiento Ventas y Cobranza**.',
+        ],
+        nextAction: 'Registra únicamente los cobros y gestiones de agenda correspondientes sobre esa venta.',
+      },
+      {
+        id: 'ventas_offline_sync',
+        symptom: 'Registré una venta o cobro sin internet y quiero confirmar si se duplicará al volver la red',
+        keywords: ['venta sin internet', 'cobro sin internet', 'venta duplicada', 'offline ventas'],
+        probableCause: 'El módulo usa identificadores deterministas y cola local offline (IndexedDB) para evitar duplicados al reconectar.',
+        solutionSteps: [
+          'Comprueba la etiqueta de **pendiente de sincronizar** en tu vista de Ventas y Cobranza.',
+          'Al recuperar señal, espera unos segundos o pulsa **"Sincronizar ahora"** para confirmar que subió sin duplicarse.',
+        ],
+        nextAction: 'No borres los datos del navegador mientras tengas ventas o cobros pendientes por subir.',
+      },
+    ],
+    businessRules: [
+      {
+        name: 'Aislamiento estricto por vendedor',
+        detail: 'Cada VENDEDOR solo ve y gestiona sus propias ventas, sus propios cobros y su propia agenda; nunca ve ventas de otros vendedores ni datos financieros de la empresa.',
+        configurableValues: 'Impuesto por Firestore Rules, Storage Rules y filtros de interfaz.',
+      },
+      {
+        name: 'Catálogo de productos y precios',
+        detail: 'La entrada de producto y precio unitario es manual hasta confirmar la lista oficial de precios.',
+        configurableValues: 'Lista oficial de productos y precios: pendiente de confirmar.',
+      },
+    ],
+    roleFaqs: [
+      {
+        question: '¿Cómo registro una venta por cuotas o a crédito?',
+        roles: ['VENDEDOR', 'ADMIN', 'SUPERADMIN'],
+        keywords: ['venta por cuotas', 'venta a credito', 'plan de pagos', 'como registro una venta'],
+        directAnswer: 'Desde "Ventas y Cobranza" → "Registrar Venta", eliges cliente, producto, precio manual y la modalidad (Contado, Crédito o Cuotas) y el sistema arma el plan de pagos automáticamente.',
+        steps: [
+          'Selecciona el cliente del directorio básico o crea uno nuevo (el sistema marca **Primera Vez** o **Recurrente** solo).',
+          'Anota producto, cantidad y precio unitario en USD.',
+          'Marca **Por Cuotas** (indicando cuántas cuotas, fechas e inicial si hubo) o **A Crédito** (indicando fecha de vencimiento) y guarda.',
+        ],
+        nextAction: 'Abre **"Mis Ventas y Cobros"** para verificar las fechas del plan de pagos generado.',
+      },
+      {
+        question: '¿Cómo calcula el sistema si un cobro está al día o atrasado?',
+        roles: ['VENDEDOR', 'ADMIN', 'SUPERADMIN'],
+        keywords: ['atrasado', 'cobrado al dia', 'como calcula el atraso', 'dias de atraso'],
+        directAnswer: 'El sistema compara automáticamente la fecha planificada de cada cuota contra la fecha real del cobro (o la fecha de hoy si sigue pendiente).',
+        steps: [
+          'Si el cobro se registra en o antes de la fecha planificada, queda marcado **Cobrado al día** (0 días de atraso).',
+          'Si se cobra después de la fecha planificada o la fecha ya venció sin cobro total, el sistema lo marca **Atrasado** e indica los días exactos de atraso.',
+        ],
+        nextAction: 'Registra cada cobro apenas lo recibas para mantener tu indicador de cobros al día exacto.',
       },
     ],
   },
@@ -1032,19 +1155,19 @@ export const FABI_VAULT_MODULES: Record<FabiVaultModuleId, FabiVaultModuleDoc> =
     allowedRoles: ['SUPERADMIN', 'ADMIN'],
     restrictedToAdmin: true,
     summary:
-      'Controla cuentas de usuario, matriz RBAC/ABAC (SUPERADMIN, ADMIN, OBRERO, USUARIO), verificación de correo, logotipo oficial de la empresa (System Branding) y campos dinámicos de formularios (Constructor de Esquemas).',
+      'Controla cuentas de usuario, matriz RBAC/ABAC (SUPERADMIN, ADMIN, VENDEDOR, OBRERO, USUARIO), teléfono obligatorio para vendedores, verificación de correo, logotipo oficial de la empresa (System Branding) y campos dinámicos de formularios (Constructor de Esquemas).',
     keywords: [
       'gobernanza', 'iam', 'usuario', 'usuarios', 'rol', 'roles', 'permiso', 'permisos',
       'acceso', 'crear usuario', 'branding', 'logo', 'logotipo', 'pin', 'esquema', 'esquemas',
-      'campos personalizados', 'schema', 'superadmin', 'admin', 'obrero', 'cambiar contrasena',
+      'campos personalizados', 'schema', 'superadmin', 'admin', 'vendedor', 'obrero', 'cambiar contrasena',
     ],
     flows: [
       {
-        name: 'Crear un usuario con rol OBRERO o ADMIN',
+        name: 'Crear un usuario con rol OBRERO, VENDEDOR o ADMIN',
         roles: ['SUPERADMIN'],
         steps: [
           'Entra en **"Gobernanza IAM"** (gestión de cuentas root exclusiva de SUPERADMIN).',
-          'Completa correo, nombre, contraseña inicial y selecciona el rol (`OBRERO`, `ADMIN` o `USUARIO`).',
+          'Completa correo, nombre, contraseña inicial y selecciona el rol (`OBRERO`, `VENDEDOR`, `ADMIN` o `USUARIO`). Si el rol es `VENDEDOR`, el campo **Teléfono** es obligatorio.',
           'Confirma la creación; el servidor valida criptográficamente tu token de SUPERADMIN antes de crear la cuenta.',
         ],
         nextAction: 'Pide al nuevo usuario iniciar sesión y confirmar que solo ve los módulos de su rol.',
@@ -1060,7 +1183,7 @@ export const FABI_VAULT_MODULES: Record<FabiVaultModuleId, FabiVaultModuleDoc> =
       },
     ],
     fields: [
-      { name: 'Rol (RBAC)', meaning: 'SUPERADMIN (autoridad total + creación de cuentas/branding/esquemas), ADMIN (gestión operativa, financiera, CxP, CRM, OCR y RRHH), OBRERO (operación de granja, pesajes, consumo y alertas de insumos), USUARIO (acceso básico mínimo).' },
+      { name: 'Rol (RBAC)', meaning: 'SUPERADMIN (autoridad total + creación de cuentas/branding/esquemas), ADMIN (gestión operativa, financiera, CxP, CRM, OCR y RRHH), VENDEDOR (Panel Comercial y módulo Ventas y Cobranza con sus propios registros y teléfono obligatorio), OBRERO (operación de granja, pesajes, consumo y alertas de insumos), USUARIO (acceso básico mínimo).' },
       { name: 'Correo Verificado (`email_verified`)', meaning: 'Requisito obligatorio de seguridad para privilegios root en Firestore y Storage.' },
       { name: 'Esquemas Dinámicos (`system_schemas`)', meaning: 'Campos adicionales configurables por SUPERADMIN para formularios zootécnicos.' },
     ],
@@ -1092,18 +1215,19 @@ export const FABI_VAULT_MODULES: Record<FabiVaultModuleId, FabiVaultModuleDoc> =
       {
         name: 'Cero auto-escalación de privilegios',
         detail: 'Ningún usuario puede cambiarse su propio rol a ADMIN o SUPERADMIN ni leer el listado completo de usuarios si no es administrador.',
-        configurableValues: 'Roles permitidos: SUPERADMIN, ADMIN, OBRERO, USUARIO.',
+        configurableValues: 'Roles permitidos: SUPERADMIN, ADMIN, VENDEDOR, OBRERO, USUARIO.',
       },
     ],
     roleFaqs: [
       {
         question: '¿Qué permisos tiene cada rol en Puro Apure ERP?',
-        roles: ['SUPERADMIN', 'ADMIN', 'OBRERO', 'USUARIO'],
+        roles: ['SUPERADMIN', 'ADMIN', 'VENDEDOR', 'OBRERO', 'USUARIO'],
         keywords: ['que permisos tiene', 'matriz de roles', 'roles y permisos', 'diferencia entre obrero y admin'],
-        directAnswer: 'Cada rol solo ve y edita lo que necesita: OBRERO opera granja e insumos, ADMIN gestiona finanzas/compras/CRM/OCR/RRHH, SUPERADMIN controla además cuentas, branding y esquemas, y USUARIO solo accede a su perfil básico.',
+        directAnswer: 'Cada rol solo ve y edita lo que necesita: OBRERO opera granja e insumos, VENDEDOR registra sus propias ventas, cobros y agenda comercial, ADMIN gestiona finanzas/compras/CRM/OCR/RRHH, SUPERADMIN controla además cuentas, branding y esquemas, y USUARIO solo accede a su perfil básico.',
         steps: [
           '• **OBRERO:** Lotes activos, controles diarios, pesajes, uso de insumos y alertas de almacén.',
-          '• **ADMIN:** Todo lo operativo más Panel Ejecutivo, Finanzas BCV, Compras & CxP, CRM WhatsApp, OCR y Nómina.',
+          '• **VENDEDOR:** Panel Comercial y Ventas y Cobranza (solo sus propias ventas, cobros y agenda, sin acceso a finanzas ni granja).',
+          '• **ADMIN:** Todo lo operativo y comercial más Panel Ejecutivo, Finanzas BCV, Compras & CxP, CRM WhatsApp/Seguimiento Comercial, OCR y Nómina.',
           '• **SUPERADMIN:** Autoridad total incluyendo creación de usuarios, branding oficial y esquemas dinámicos.',
           '• **USUARIO:** Acceso restringido únicamente a su perfil y orientación general.',
         ],
@@ -1130,7 +1254,7 @@ export const FABI_VAULT_MODULES: Record<FabiVaultModuleId, FabiVaultModuleDoc> =
     id: 'OFFLINE',
     title: 'Resiliencia Offline-First, Sincronización y Auditoría',
     appModuleKeys: ['OFFLINE', 'AUDITORIA', 'TELEMETRIA'],
-    allowedRoles: ['SUPERADMIN', 'ADMIN', 'OBRERO', 'USUARIO'],
+    allowedRoles: ['SUPERADMIN', 'ADMIN', 'VENDEDOR', 'OBRERO', 'USUARIO'],
     restrictedToAdmin: false,
     summary:
       'Permite trabajar sin internet en potreros y galpones guardando cambios localmente en IndexedDB con compresión RLE segura, deduplicación por documento, espera inteligente de 30s (debounce), resolución de conflictos y limpieza TTL de 90 días.',
@@ -1143,7 +1267,7 @@ export const FABI_VAULT_MODULES: Record<FabiVaultModuleId, FabiVaultModuleDoc> =
     flows: [
       {
         name: 'Trabajar sin señal en granja y verificar sincronización',
-        roles: ['OBRERO', 'ADMIN', 'SUPERADMIN', 'USUARIO'],
+        roles: ['OBRERO', 'VENDEDOR', 'ADMIN', 'SUPERADMIN', 'USUARIO'],
         steps: [
           'Registra normalmente tus pesajes, bajas o consumos en **"Inventarios & Granja"** aunque el teléfono muestre modo **Offline**.',
           'Cada cambio queda comprimido y protegido en la memoria local del equipo (IndexedDB).',
@@ -1205,7 +1329,7 @@ export const FABI_VAULT_MODULES: Record<FabiVaultModuleId, FabiVaultModuleDoc> =
       },
       {
         question: '¿Cómo cambio entre Modo Claro (Sol) y Modo Oscuro (Luna)?',
-        roles: ['OBRERO', 'ADMIN', 'SUPERADMIN', 'USUARIO'],
+        roles: ['OBRERO', 'VENDEDOR', 'ADMIN', 'SUPERADMIN', 'USUARIO'],
         keywords: ['modo oscuro', 'modo claro', 'sol', 'luna', 'tema', 'pantalla blanca', 'pantalla negra'],
         directAnswer: 'Usa el botón de Sol y Luna en la barra superior para adaptar la pantalla a luz solar en galpón o trabajo nocturno.',
         steps: [
@@ -1227,6 +1351,7 @@ export interface FabiModuleUiMetadata {
   iconDesc: string;
   vaultId: FabiVaultModuleId;
   obreroSuggestions: string[];
+  vendedorSuggestions?: string[];
   usuarioSuggestions: string[];
   adminSuggestions: string[];
 }
@@ -1241,6 +1366,11 @@ export const FABI_MODULE_UI_METADATA: Record<string, FabiModuleUiMetadata> = {
       '¿Qué pasa si no hay internet en la granja?',
       '¿Dónde registro un pesaje de granja?',
     ],
+    vendedorSuggestions: [
+      '¿Cómo están mis ventas y cobros pendientes?',
+      '¿Cómo registro una venta por cuotas?',
+      '¿Qué pasa si registro una venta sin internet?',
+    ],
     usuarioSuggestions: [
       '¿Qué permisos tiene mi usuario?',
       '¿Cómo funciona la tasa oficial BCV?',
@@ -1250,6 +1380,29 @@ export const FABI_MODULE_UI_METADATA: Record<string, FabiModuleUiMetadata> = {
       '¿Cómo interpretar el margen EBITDA?',
       '¿Tengo facturas vencidas o insumos en alerta roja?',
       '¿Cómo funciona la tasa oficial BCV?',
+    ],
+  },
+  VENTAS_COBRANZA: {
+    label: 'Ventas y Cobranza',
+    iconDesc: 'Registro de ventas, plan de pagos automático, cobros y agenda comercial',
+    vaultId: 'VENTAS_COBRANZA',
+    obreroSuggestions: [
+      '¿Qué permisos tiene mi usuario?',
+      '¿Cómo veo mis tareas pendientes?',
+    ],
+    vendedorSuggestions: [
+      '¿Cómo registro una venta por cuotas o a crédito?',
+      '¿Cómo calcula el sistema si un cobro está atrasado?',
+      '¿Cómo están mis ventas y cobros pendientes?',
+    ],
+    usuarioSuggestions: [
+      '¿Qué permisos tiene mi usuario?',
+      '¿Cómo funciona el modo offline?',
+    ],
+    adminSuggestions: [
+      '¿Cómo registro una venta por cuotas o a crédito?',
+      '¿Cómo calcula el sistema si un cobro está atrasado?',
+      '¿Dónde hago seguimiento comercial por vendedor?',
     ],
   },
   INVENTARIOS: {
@@ -1465,6 +1618,7 @@ export function resolveVaultModuleId(appModuleKey?: string): FabiVaultModuleId {
   const key = String(appModuleKey || 'PANEL_CONTROL').toUpperCase().trim();
   const direct = FABI_MODULE_UI_METADATA[key]?.vaultId;
   if (direct) return direct;
+  if (key.includes('VENTA') || key.includes('COBRAN')) return 'VENTAS_COBRANZA';
   if (key.includes('COMPRAS') || key.includes('CXP')) return 'COMPRAS_CXP';
   if (key.includes('OCR')) return 'OCR';
   if (key.includes('CRM') || key.includes('WHATSAPP')) return 'CRM';

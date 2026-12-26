@@ -1,6 +1,12 @@
-import React from 'react';
-import { Users, Plus, ArrowRightLeft, Phone, MapPin } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Users, Plus, ArrowRightLeft, Phone, MapPin, ShoppingBag } from 'lucide-react';
 import { DualEntity } from '../../types/finance';
+import { VentaComercial } from '../../types/salesCollections';
+import {
+  normalizeRifCedula,
+  SalesCollectionsService,
+} from '../../services/salesCollectionsService';
+import { useAuth } from '../../context/AuthContext';
 
 interface DualEntitiesTabProps {
   entities: DualEntity[];
@@ -15,6 +21,29 @@ export const DualEntitiesTab: React.FC<DualEntitiesTabProps> = ({
   onOpenCrossClearing,
   onSelectEntityForPayment,
 }) => {
+  const { role, isAdmin } = useAuth();
+  const [commercialSales, setCommercialSales] = useState<VentaComercial[]>([]);
+
+  useEffect(() => {
+    if (!isAdmin) return;
+    return SalesCollectionsService.subscribeSales({ role }, setCommercialSales);
+  }, [isAdmin, role]);
+
+  const salesCountByEntity = useMemo(() => {
+    const map = new Map<string, { count: number; pendingUSD: number }>();
+    for (const s of commercialSales) {
+      const keys = [s.clienteId, normalizeRifCedula(s.clienteRifCedula)].filter(Boolean);
+      for (const k of keys) {
+        const prev = map.get(k) || { count: 0, pendingUSD: 0 };
+        map.set(k, {
+          count: prev.count + 1,
+          pendingUSD: Number((prev.pendingUSD + (s.saldoPendienteUSD || 0)).toFixed(2)),
+        });
+      }
+    }
+    return map;
+  }, [commercialSales]);
+
   return (
     <div className="space-y-4 animate-fadeIn">
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
@@ -24,7 +53,7 @@ export const DualEntitiesTab: React.FC<DualEntitiesTabProps> = ({
             <span>Directorio Unificado CRM / VRM con Perfilamiento Fiscal SENIAT</span>
           </h2>
           <p className="text-xs text-slate-400 mt-0.5">
-            Gestión canónica de Clientes y Proveedores con liquidación por compensación atómica de saldos (Account Cross-Clearing).
+            Gestión canónica de Clientes y Proveedores con liquidación por compensación atómica de saldos (Account Cross-Clearing) y trazabilidad comercial SSoT.
           </p>
         </div>
         <button
@@ -60,14 +89,26 @@ export const DualEntitiesTab: React.FC<DualEntitiesTabProps> = ({
               ) : (
                 entities.map((e) => {
                   const isDual = e.roles.includes('CLIENTE') && e.roles.includes('PROVEEDOR');
+                  const salesInfo =
+                    salesCountByEntity.get(e.id) ||
+                    salesCountByEntity.get(normalizeRifCedula(e.rifCedula || e.identificacionFiscal || ''));
                   return (
                     <tr key={e.id} className="hover:bg-slate-800/40 transition">
                       <td className="py-3.5 px-4 font-sans">
-                        <div className="font-bold text-white flex items-center gap-2">
+                        <div className="font-bold text-white flex items-center gap-2 flex-wrap">
                           <span>{e.razonSocial || e.name}</span>
                           {e.perfilFiscal?.contribuyenteEspecial === 'ESPECIAL' && (
                             <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-950 text-amber-300 border border-amber-800">
                               SENIAT Especial
+                            </span>
+                          )}
+                          {salesInfo && salesInfo.count > 0 && (
+                            <span
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-950 text-emerald-300 border border-emerald-800"
+                              title="Ventas comerciales registradas en Ventas y Cobranza"
+                            >
+                              <ShoppingBag className="w-2.5 h-2.5" />
+                              {salesInfo.count} venta(s)
                             </span>
                           )}
                         </div>

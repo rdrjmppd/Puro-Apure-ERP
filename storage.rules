@@ -1,18 +1,48 @@
 rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
-    // 1. Regla ABAC Estricta para Identidad Corporativa (Fotografía / Logotipo del Sistema)
-    // Justificación escrita de lectura pública (allow read: if true):
-    // Los activos gráficos del logotipo institucional se cargan mediante etiquetas <img>
-    // en la pantalla de inicio de sesión previa a la autenticación y en documentos/PDF oficiales.
-    // Esta ruta solo aloja imágenes de marca no sensibles (cero PII y cero datos financieros).
-    // Escritura restringida criptográficamente al token JWT de SUPERADMIN; resto de rutas denegadas.
-    match /system_branding/{imageId} {
-      allow read: if true;
-      allow write: if request.auth != null && (request.auth.token.role == 'SUPERADMIN' || (request.auth.token.email == 'rdrj.mppd@gmail.com' && request.auth.token.email_verified == true));
+    function isRootOrAdmin() {
+      return request.auth != null && (
+        request.auth.token.role in ['SUPERADMIN', 'ADMIN'] ||
+        request.auth.token.isAdmin == true ||
+        request.auth.token.isSuperAdmin == true ||
+        (request.auth.token.email == 'rdrj.mppd@gmail.com' && request.auth.token.email_verified == true)
+      );
     }
 
-    // 2. Denegación Global por Defecto (Zero Trust Architecture)
+    function isSuperAdminToken() {
+      return request.auth != null && (
+        request.auth.token.role == 'SUPERADMIN' ||
+        request.auth.token.isSuperAdmin == true ||
+        (request.auth.token.email == 'rdrj.mppd@gmail.com' && request.auth.token.email_verified == true)
+      );
+    }
+
+    // 1. Regla ABAC Estricta para Identidad Corporativa (Fotografía / Logotipo del Sistema)
+    match /system_branding/{imageId} {
+      allow read: if true;
+      allow write: if isSuperAdminToken();
+    }
+
+    // 2. Comprobantes de Cobro de Ventas Comerciales
+    // Cada VENDEDOR solo lee y sube comprobantes bajo su propio prefijo /{vendedorUid}/
+    // ADMIN y SUPERADMIN tienen acceso de lectura y auditoría sobre todos los comprobantes.
+    match /ventas_comprobantes/{vendedorUid}/{ventaId}/{fileId} {
+      allow read: if request.auth != null && (
+        isRootOrAdmin() ||
+        request.auth.uid == vendedorUid
+      );
+      allow write: if request.auth != null
+        && (isRootOrAdmin() || request.auth.uid == vendedorUid)
+        && request.resource != null
+        && request.resource.size <= 5 * 1024 * 1024
+        && (
+          request.resource.contentType.matches('image/.*') ||
+          request.resource.contentType == 'application/pdf'
+        );
+    }
+
+    // 3. Denegación Global por Defecto (Zero Trust Architecture)
     match /{allPaths=**} {
       allow read, write: if false;
     }

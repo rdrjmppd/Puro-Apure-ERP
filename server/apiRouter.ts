@@ -1,4 +1,6 @@
 import express, { Request, Response, NextFunction, Router } from 'express';
+import fs from 'fs';
+import path from 'path';
 import { fetchBCVRate } from './fetchBCVRate';
 import { createUserAccountHandler, listUsersHandler } from './createUserAccount';
 import { askGeminiAssistantHandler } from './askGeminiAssistant';
@@ -23,7 +25,7 @@ import {
   verifyRoleAuthorization,
 } from './authMiddleware';
 
-const ALL_AUTHENTICATED_ROLES: readonly AppRole[] = ['SUPERADMIN', 'ADMIN', 'OBRERO', 'USUARIO'];
+const ALL_AUTHENTICATED_ROLES: readonly AppRole[] = ['SUPERADMIN', 'ADMIN', 'VENDEDOR', 'OBRERO', 'USUARIO'];
 const ADMIN_ROLES: readonly AppRole[] = ['SUPERADMIN', 'ADMIN'];
 const SUPERADMIN_ROLES: readonly AppRole[] = ['SUPERADMIN'];
 
@@ -197,6 +199,48 @@ export function createApiRouter(): Router {
       res.status(result.status).json(result);
     } catch (e: any) {
       res.status(500).json({ success: false, error: e?.message || 'Error restaurando logo' });
+    }
+  });
+
+  // Descarga segura del respaldo ZIP pre-cambio (Exclusivo SUPERADMIN, confinado estrictamente a /backups/)
+  router.get('/backup-zip', requireRoles(SUPERADMIN_ROLES), (_req: Request, res: Response) => {
+    try {
+      const backupsDir = path.resolve(process.cwd(), 'backups');
+      if (!fs.existsSync(backupsDir)) {
+        res.status(404).json({ success: false, error: 'RESPALDO_NO_ENCONTRADO: No existe el directorio de respaldos.' });
+        return;
+      }
+
+      const preferredName = 'puro-apure-pre-vendedor-2026-12-26.zip';
+      let targetFilename = preferredName;
+      const preferredPath = path.resolve(backupsDir, preferredName);
+      if (!fs.existsSync(preferredPath)) {
+        const zips = fs
+          .readdirSync(backupsDir)
+          .filter((name) => /^[a-zA-Z0-9._-]+\.zip$/.test(name))
+          .sort()
+          .reverse();
+        if (zips.length === 0) {
+          res.status(404).json({ success: false, error: 'RESPALDO_NO_ENCONTRADO: No hay archivos ZIP disponibles.' });
+          return;
+        }
+        targetFilename = zips[0];
+      }
+
+      const resolvedPath = path.resolve(backupsDir, targetFilename);
+      const safePrefix = backupsDir.endsWith(path.sep) ? backupsDir : backupsDir + path.sep;
+      if (!resolvedPath.startsWith(safePrefix) || !fs.existsSync(resolvedPath)) {
+        res.status(403).json({ success: false, error: 'RUTA_DENEGADA: Acceso fuera del directorio de respaldos.' });
+        return;
+      }
+
+      const stat = fs.statSync(resolvedPath);
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', `attachment; filename="${targetFilename}"`);
+      res.setHeader('Content-Length', String(stat.size));
+      fs.createReadStream(resolvedPath).pipe(res);
+    } catch (e: any) {
+      res.status(500).json({ success: false, error: e?.message || 'Error descargando respaldo ZIP' });
     }
   });
 

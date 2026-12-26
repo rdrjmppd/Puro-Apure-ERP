@@ -12,13 +12,14 @@ import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { auth, db, isFirebaseConfigValid, terminateFirestoreInstance } from '../firebase/config';
 import { offlineSyncEngine } from '../services/offlineSyncEngine';
 
-export type UserRole = 'SUPERADMIN' | 'ADMIN' | 'OBRERO' | 'USUARIO';
+export type UserRole = 'SUPERADMIN' | 'ADMIN' | 'VENDEDOR' | 'OBRERO' | 'USUARIO';
 
 export interface UserProfile {
   uid: string;
   email: string;
   displayName: string;
   role: UserRole;
+  telefono?: string;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -33,6 +34,7 @@ interface AuthContextType {
   handleSignOut: () => Promise<void>;
   isAdmin: boolean;
   isSuperAdmin: boolean;
+  isVendedor: boolean;
   isObrero: boolean;
   isConfigured: boolean;
 }
@@ -141,6 +143,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         : (user.displayName || user.email.split('@')[0]);
 
       // Recuperar de caché local síncrona si existe
+      let initialTelefono: string | undefined;
       try {
         const cachedRaw = localStorage.getItem(`puro_apure_profile_${user.uid}`);
         if (cachedRaw) {
@@ -150,6 +153,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           }
           if (parsed.displayName) {
             initialDisplayName = parsed.displayName;
+          }
+          if (typeof parsed.telefono === 'string' && parsed.telefono.trim()) {
+            initialTelefono = parsed.telefono.trim();
           }
         }
       } catch {
@@ -162,6 +168,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         email: userEmail,
         displayName: initialDisplayName,
         role: initialRole,
+        ...(initialTelefono ? { telefono: initialTelefono } : {}),
       };
 
       setUserProfile(optimisticProfile);
@@ -201,6 +208,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             } else if (tokenResult.claims.isAdmin) {
               resolvedRole = 'ADMIN';
               hasExplicitJwtRole = true;
+            } else if (tokenResult.claims.isVendedor) {
+              resolvedRole = 'VENDEDOR';
+              hasExplicitJwtRole = true;
             } else if (tokenResult.claims.isObrero) {
               resolvedRole = 'OBRERO';
               hasExplicitJwtRole = true;
@@ -227,6 +237,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                   email: userEmail,
                   displayName: data.displayName || user.displayName || optimisticProfile.displayName,
                   role: resolvedRole,
+                  ...(typeof data.telefono === 'string' && data.telefono.trim() ? { telefono: data.telefono.trim() } : {}),
                   createdAt: data.createdAt,
                   updatedAt: data.updatedAt,
                 };
@@ -389,6 +400,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const role: UserRole = userProfile?.role || 'USUARIO';
   const isSuperAdmin = role === 'SUPERADMIN';
   const isAdmin = role === 'ADMIN' || isSuperAdmin;
+  const isVendedor = role === 'VENDEDOR';
   const isObrero = role === 'OBRERO';
 
   return (
@@ -403,6 +415,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         handleSignOut,
         isAdmin,
         isSuperAdmin,
+        isVendedor,
         isObrero,
         isConfigured: isFirebaseConfigValid,
       }}

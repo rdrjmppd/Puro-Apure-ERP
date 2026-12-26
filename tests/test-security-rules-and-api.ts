@@ -264,6 +264,7 @@ async function run() {
         const baseUrl = `http://127.0.0.1:${addr.port}`;
         const privateEndpoints: Array<[string, string]> = [
           ['GET', '/api/listUsers'],
+          ['GET', '/api/backup-zip'],
           ['POST', '/api/ocr-analyze'],
           ['POST', '/api/askGeminiAssistant'],
           ['POST', '/api/createUserAccount'],

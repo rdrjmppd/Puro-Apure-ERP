@@ -22,6 +22,10 @@ import { useStartupAlerts } from '../hooks/useStartupAlerts';
 import { StartupAlertsModal } from '../components/StartupAlertsModal';
 import { FinanceService } from '../services/financeService';
 import { DualEntity, BillingInvoice } from '../types/finance';
+import { SalesCollectionsService } from '../services/salesCollectionsService';
+import { VendedorHomePanel } from '../components/sales/VendedorHomePanel';
+import { VentasCobranzaView } from '../components/sales/VentasCobranzaView';
+import { CrmVentasSeguimientoPanel } from '../components/crm/CrmVentasSeguimientoPanel';
 
 const WhatsAppWebCloneView = React.lazy(() =>
   import('../components/crm/WhatsAppWebCloneView').then((m) => ({ default: m.default || m.WhatsAppWebCloneView }))
@@ -62,16 +66,20 @@ import {
   MessageSquare,
   Upload,
   AlertTriangle,
+  ShoppingBag,
 } from 'lucide-react';
 
 export const Dashboard: React.FC = () => {
   const { userProfile, handleSignOut, role, isSuperAdmin } = useAuth();
   const { theme, toggleTheme, isFullscreen, toggleFullscreen } = useTheme();
   const { logoUrl, openUploadModal, isCustom } = useBrand();
-  const [activeModule, setActiveModule] = useState<'PANEL_CONTROL' | 'INVENTARIOS' | 'FINANZAS' | 'CRM' | 'RRHH' | 'ANALITICA' | 'GOBERNANZA' | 'AUDITORIA' | 'TELEMETRIA' | 'ESQUEMAS'>('PANEL_CONTROL');
+  const [activeModule, setActiveModule] = useState<'PANEL_CONTROL' | 'VENTAS_COBRANZA' | 'INVENTARIOS' | 'FINANZAS' | 'CRM' | 'RRHH' | 'ANALITICA' | 'GOBERNANZA' | 'AUDITORIA' | 'TELEMETRIA' | 'ESQUEMAS'>('PANEL_CONTROL');
+  const [ventasSubTab, setVentasSubTab] = useState<'VENTAS' | 'COBROS' | 'AGENDA'>('VENTAS');
+  const [crmSubTab, setCrmSubTab] = useState<'WHATSAPP' | 'SEGUIMIENTO_VENTAS'>('WHATSAPP');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [showManualModal, setShowManualModal] = useState(false);
   const [showQAModal, setShowQAModal] = useState(false);
+  const syncedDualEntitiesSigRef = React.useRef<string>('');
 
   // Estados de CRM y Lector OCR Forense flotante
   const [crmOcrModalOpen, setCrmOcrModalOpen] = useState(false);
@@ -115,14 +123,29 @@ export const Dashboard: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    // ABAC Guard: Obrero no tiene acceso a módulos ejecutivos/financieros, CRM, RRHH ni a schemas
-    // Si su activeModule apunta a uno restringido, redirigirlo inmediatamente a su panel base
-    if (role === 'OBRERO' && (activeModule === 'PANEL_CONTROL' || activeModule === 'FINANZAS' || activeModule === 'CRM' || activeModule === 'RRHH' || activeModule === 'ANALITICA' || activeModule === 'ESQUEMAS' || activeModule === 'GOBERNANZA')) {
+    // ABAC Guard: VENDEDOR solo tiene acceso a PANEL_CONTROL (propio) y VENTAS_COBRANZA
+    if (role === 'VENDEDOR' && activeModule !== 'PANEL_CONTROL' && activeModule !== 'VENTAS_COBRANZA') {
+      setActiveModule('PANEL_CONTROL');
+      return;
+    }
+    // ABAC Guard: Obrero no tiene acceso a módulos ejecutivos/financieros, Ventas, CRM, RRHH ni schemas
+    if (
+      role === 'OBRERO' &&
+      (activeModule === 'PANEL_CONTROL' ||
+        activeModule === 'VENTAS_COBRANZA' ||
+        activeModule === 'FINANZAS' ||
+        activeModule === 'CRM' ||
+        activeModule === 'RRHH' ||
+        activeModule === 'ANALITICA' ||
+        activeModule === 'ESQUEMAS' ||
+        activeModule === 'GOBERNANZA')
+    ) {
       setActiveModule('INVENTARIOS');
+      return;
     }
     // Admin no tiene acceso a SchemaBuilder
     if (!isSuperAdmin && activeModule === 'ESQUEMAS') {
-      setActiveModule('INVENTARIOS');
+      setActiveModule(role === 'VENDEDOR' ? 'PANEL_CONTROL' : 'INVENTARIOS');
     }
   }, [role, isSuperAdmin, activeModule]);
 
@@ -132,7 +155,18 @@ export const Dashboard: React.FC = () => {
     let unsubE = () => {};
     let unsubI = () => {};
     if (canReadFinance) {
-      unsubE = FinanceService.subscribeDualEntities(setCrmEntities);
+      unsubE = FinanceService.subscribeDualEntities((entities) => {
+        setCrmEntities(entities);
+        // Backfill automático e idempotente de clientes existentes hacia clientes_directorio_basico (sin saldos)
+        const clientsOnly = entities.filter(
+          (e) => Array.isArray(e.roles) && e.roles.includes('CLIENTE')
+        );
+        const sig = clientsOnly.map((e) => `${e.id}:${e.rifCedula}:${e.name}`).sort().join('|');
+        if (sig && sig !== syncedDualEntitiesSigRef.current) {
+          syncedDualEntitiesSigRef.current = sig;
+          SalesCollectionsService.syncDualEntitiesToBasicDirectory(entities).catch(() => {});
+        }
+      });
       unsubI = FinanceService.subscribeInvoices(setCrmInvoices);
     } else {
       setCrmEntities([]);
@@ -224,23 +258,29 @@ export const Dashboard: React.FC = () => {
   };
 
   const isObreroUser = role === 'OBRERO';
+  const isVendedorUser = role === 'VENDEDOR';
 
   const allNavModules = [
-    { id: 'PANEL_CONTROL' as const, label: 'Panel Ejecutivo', icon: LayoutDashboard, badge: 'Fase 5', color: 'emerald', restrictedToObrero: true },
-    { id: 'INVENTARIOS' as const, label: 'Biomasa & Lotes', icon: Package, badge: 'Operativo', color: 'emerald', restrictedToObrero: false },
-    { id: 'FINANZAS' as const, label: 'Finanzas BCV', icon: DollarSign, badge: 'Fase 4', color: 'emerald', restrictedToObrero: true },
-    { id: 'CRM' as const, label: 'CRM & WhatsApp', icon: MessageSquare, badge: 'En Vivo', color: 'emerald', restrictedToObrero: true },
-    { id: 'RRHH' as const, label: 'Talento Humano', icon: Users, badge: 'Nómina', color: 'blue', restrictedToObrero: true },
-    { id: 'ANALITICA' as const, label: 'EBITDA & Export.', icon: BarChart3, badge: 'Big Data', color: 'emerald', restrictedToObrero: true },
-    { id: 'GOBERNANZA' as const, label: 'Gobernanza IAM', icon: ShieldAlert, badge: 'Seguridad', color: 'purple', restrictedToObrero: true },
+    { id: 'PANEL_CONTROL' as const, label: isVendedorUser ? 'Panel Comercial' : 'Panel Ejecutivo', icon: LayoutDashboard, badge: isVendedorUser ? 'Inicio' : 'Fase 5', color: 'emerald', restrictedToObrero: true, allowedForVendedor: true },
+    { id: 'VENTAS_COBRANZA' as const, label: 'Ventas y Cobranza', icon: ShoppingBag, badge: 'Comercial', color: 'emerald', restrictedToObrero: true, allowedForVendedor: true },
+    { id: 'INVENTARIOS' as const, label: 'Biomasa & Lotes', icon: Package, badge: 'Operativo', color: 'emerald', restrictedToObrero: false, allowedForVendedor: false },
+    { id: 'FINANZAS' as const, label: 'Finanzas BCV', icon: DollarSign, badge: 'Fase 4', color: 'emerald', restrictedToObrero: true, allowedForVendedor: false },
+    { id: 'CRM' as const, label: 'CRM & WhatsApp', icon: MessageSquare, badge: 'En Vivo', color: 'emerald', restrictedToObrero: true, allowedForVendedor: false },
+    { id: 'RRHH' as const, label: 'Talento Humano', icon: Users, badge: 'Nómina', color: 'blue', restrictedToObrero: true, allowedForVendedor: false },
+    { id: 'ANALITICA' as const, label: 'EBITDA & Export.', icon: BarChart3, badge: 'Big Data', color: 'emerald', restrictedToObrero: true, allowedForVendedor: false },
+    { id: 'GOBERNANZA' as const, label: 'Gobernanza IAM', icon: ShieldAlert, badge: 'Seguridad', color: 'purple', restrictedToObrero: true, allowedForVendedor: false },
     ...(isSuperAdmin
-      ? [{ id: 'ESQUEMAS' as const, label: 'Constructor Esquemas', icon: Layers, badge: 'SuperAdmin', color: 'purple', restrictedToObrero: true }]
+      ? [{ id: 'ESQUEMAS' as const, label: 'Constructor Esquemas', icon: Layers, badge: 'SuperAdmin', color: 'purple', restrictedToObrero: true, allowedForVendedor: false }]
       : []),
-    { id: 'AUDITORIA' as const, label: 'Auditoría & Estrés', icon: Zap, badge: 'DevSecOps', color: 'amber', restrictedToObrero: true },
-    { id: 'TELEMETRIA' as const, label: 'Telemetría Sync', icon: Activity, badge: 'Offline', color: 'cyan', restrictedToObrero: false },
+    { id: 'AUDITORIA' as const, label: 'Auditoría & Estrés', icon: Zap, badge: 'DevSecOps', color: 'amber', restrictedToObrero: true, allowedForVendedor: false },
+    { id: 'TELEMETRIA' as const, label: 'Telemetría Sync', icon: Activity, badge: 'Offline', color: 'cyan', restrictedToObrero: false, allowedForVendedor: false },
   ];
 
-  const navModules = allNavModules.filter((m) => !isObreroUser || !m.restrictedToObrero);
+  const navModules = allNavModules.filter((m) => {
+    if (isVendedorUser) return m.allowedForVendedor;
+    if (isObreroUser) return !m.restrictedToObrero;
+    return true;
+  });
 
   return (
     <div className={`min-h-screen flex flex-col transition-colors duration-200 ${
@@ -649,122 +689,201 @@ export const Dashboard: React.FC = () => {
           </div>
         </div>
 
-        {/* Phase 5: Consolidated Executive Dashboard View */}
-        {activeModule === 'PANEL_CONTROL' && (
-          <ConsolidatedExecutiveDashboard
-            onNavigateToModule={(mod) => {
-              if (
-                mod === 'INVENTARIOS' ||
-                mod === 'FINANZAS' ||
-                (mod as string) === 'RRHH' ||
-                mod === 'ANALITICA' ||
-                mod === 'GOBERNANZA' ||
-                mod === 'AUDITORIA' ||
-                mod === 'TELEMETRIA'
-              ) {
-                setActiveModule(mod as any);
-              }
-            }}
-          />
+        {/* Panel Principal: VendedorHomePanel para VENDEDOR; ConsolidatedExecutiveDashboard para ADMIN/SUPERADMIN */}
+        {activeModule === 'PANEL_CONTROL' &&
+          (isVendedorUser ? (
+            <VendedorHomePanel
+              onOpenVentasCobranza={(tab) => {
+                if (tab) setVentasSubTab(tab);
+                setActiveModule('VENTAS_COBRANZA');
+              }}
+            />
+          ) : (
+            <ConsolidatedExecutiveDashboard
+              onNavigateToModule={(mod) => {
+                if (
+                  mod === 'INVENTARIOS' ||
+                  mod === 'FINANZAS' ||
+                  (mod as string) === 'VENTAS_COBRANZA' ||
+                  (mod as string) === 'RRHH' ||
+                  mod === 'ANALITICA' ||
+                  mod === 'GOBERNANZA' ||
+                  mod === 'AUDITORIA' ||
+                  mod === 'TELEMETRIA'
+                ) {
+                  setActiveModule(mod as any);
+                }
+              }}
+            />
+          ))}
+
+        {/* Módulo Ventas y Cobranza (VENDEDOR, ADMIN, SUPERADMIN — OBRERO bloqueado) */}
+        {activeModule === 'VENTAS_COBRANZA' && (
+          <AuthGuard
+            requiredRole="VENDEDOR"
+            disallowedRoles={['OBRERO', 'USUARIO']}
+            resourceName="Módulo Ventas y Cobranza"
+            onRedirectToDefault={() => setActiveModule(isObreroUser ? 'INVENTARIOS' : 'PANEL_CONTROL')}
+          >
+            <VentasCobranzaView initialSubTab={ventasSubTab} />
+          </AuthGuard>
         )}
 
         {/* Phase 6: DevSecOps Audit & Stress Test View */}
-        {activeModule === 'AUDITORIA' && <DevSecOpsAudit />}
+        {activeModule === 'AUDITORIA' && (
+          <AuthGuard
+            requiredRole="ADMIN"
+            disallowedRoles={['OBRERO', 'VENDEDOR', 'USUARIO']}
+            resourceName="Auditoría & Estrés"
+            onRedirectToDefault={() => setActiveModule('PANEL_CONTROL')}
+          >
+            <DevSecOpsAudit />
+          </AuthGuard>
+        )}
 
         {/* Phase 5: Governance IAM View */}
-        {activeModule === 'GOBERNANZA' && <GovernanceIAM />}
+        {activeModule === 'GOBERNANZA' && (
+          <AuthGuard
+            requiredRole="ADMIN"
+            disallowedRoles={['OBRERO', 'VENDEDOR', 'USUARIO']}
+            resourceName="Gobernanza IAM"
+            onRedirectToDefault={() => setActiveModule('PANEL_CONTROL')}
+          >
+            <GovernanceIAM />
+          </AuthGuard>
+        )}
 
-        {/* Dynamic Schema Engine for Superadmin - Bloqueado para ADMIN y OBRERO */}
+        {/* Dynamic Schema Engine for Superadmin - Bloqueado para ADMIN, VENDEDOR y OBRERO */}
         {activeModule === 'ESQUEMAS' && (
           <AuthGuard
             requiredRole="SUPERADMIN"
+            disallowedRoles={['VENDEDOR', 'OBRERO', 'USUARIO']}
             resourceName="Constructor de Esquemas (SchemaBuilder)"
-            onRedirectToDefault={() => setActiveModule('INVENTARIOS')}
+            onRedirectToDefault={() => setActiveModule(isVendedorUser ? 'PANEL_CONTROL' : 'INVENTARIOS')}
           >
             <SchemaBuilder />
           </AuthGuard>
         )}
 
-        {/* Phase 4: Financial Analytics View - Bloqueado para OBRERO */}
+        {/* Phase 4: Financial Analytics View - Bloqueado para OBRERO y VENDEDOR */}
         {activeModule === 'ANALITICA' && (
           <AuthGuard
             requiredRole="ADMIN"
-            disallowedRoles={['OBRERO']}
+            disallowedRoles={['OBRERO', 'VENDEDOR', 'USUARIO']}
             resourceName="Big Data & Analítica Financiera (EBITDA)"
-            onRedirectToDefault={() => setActiveModule('INVENTARIOS')}
+            onRedirectToDefault={() => setActiveModule(isVendedorUser ? 'PANEL_CONTROL' : 'INVENTARIOS')}
           >
             <FinancialAnalytics />
           </AuthGuard>
         )}
 
-        {/* Phase 3: Financial Ecosystem View - Bloqueado para OBRERO */}
+        {/* Phase 3: Financial Ecosystem View - Bloqueado para OBRERO y VENDEDOR */}
         {activeModule === 'FINANZAS' && (
           <AuthGuard
             requiredRole="ADMIN"
-            disallowedRoles={['OBRERO']}
+            disallowedRoles={['OBRERO', 'VENDEDOR', 'USUARIO']}
             resourceName="Dashboard Financiero & Flujo de Caja BCV"
-            onRedirectToDefault={() => setActiveModule('INVENTARIOS')}
+            onRedirectToDefault={() => setActiveModule(isVendedorUser ? 'PANEL_CONTROL' : 'INVENTARIOS')}
           >
             <FinancialLedger />
           </AuthGuard>
         )}
 
-        {/* CRM & Clon de WhatsApp Web en Vivo - Bloqueado para OBRERO */}
+        {/* CRM & WhatsApp Web + Seguimiento Ventas y Cobranza - Exclusivo ADMIN/SUPERADMIN */}
         {activeModule === 'CRM' && (
           <AuthGuard
             requiredRole="ADMIN"
-            disallowedRoles={['OBRERO']}
-            resourceName="CRM & WhatsApp Web en Vivo"
-            onRedirectToDefault={() => setActiveModule('INVENTARIOS')}
+            disallowedRoles={['OBRERO', 'VENDEDOR', 'USUARIO']}
+            resourceName="CRM, WhatsApp y Seguimiento de Ventas"
+            onRedirectToDefault={() => setActiveModule(isVendedorUser ? 'PANEL_CONTROL' : 'INVENTARIOS')}
           >
-            <React.Suspense
-              fallback={
-                <div className="flex items-center justify-center min-h-[400px] text-emerald-400 gap-2">
-                  <RefreshCw className="w-5 h-5 animate-spin" />
-                  <span className="text-sm font-semibold">Cargando WhatsApp Web CRM...</span>
-                </div>
-              }
-            >
-              <WhatsAppWebCloneView
-                entities={crmEntities}
-                invoices={crmInvoices}
-                bcvRate={crmBcvRate}
-                onAnalyzeReceiptOCR={(dataUrl, contact) => {
-                  setCrmOcrImageDataUrl(dataUrl);
-                  setCrmOcrClientPhone(contact?.telefonoE164);
-                  setCrmOcrModalOpen(true);
-                }}
-                onNavigateToFinance={() => setActiveModule('FINANZAS')}
-                onEntityCreated={(newEntity) => {
-                  setCrmEntities((prev) => {
-                    const exists = prev.some((e) => e.id === newEntity.id);
-                    return exists ? prev.map((e) => (e.id === newEntity.id ? newEntity : e)) : [...prev, newEntity];
-                  });
-                }}
-              />
-            </React.Suspense>
+            <div className="space-y-4">
+              <div className="inline-flex rounded-xl bg-slate-900 border border-slate-800 p-1">
+                <button
+                  type="button"
+                  onClick={() => setCrmSubTab('WHATSAPP')}
+                  className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition min-h-[40px] cursor-pointer ${
+                    crmSubTab === 'WHATSAPP'
+                      ? 'bg-emerald-600 text-white'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <MessageSquare className="w-4 h-4" />
+                  <span>WhatsApp CRM / BRM</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCrmSubTab('SEGUIMIENTO_VENTAS')}
+                  className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition min-h-[40px] cursor-pointer ${
+                    crmSubTab === 'SEGUIMIENTO_VENTAS'
+                      ? 'bg-emerald-600 text-white'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <ShoppingBag className="w-4 h-4" />
+                  <span>Seguimiento Ventas y Cobranza</span>
+                </button>
+              </div>
+
+              {crmSubTab === 'SEGUIMIENTO_VENTAS' ? (
+                <CrmVentasSeguimientoPanel dualEntities={crmEntities} />
+              ) : (
+                <React.Suspense
+                  fallback={
+                    <div className="flex items-center justify-center min-h-[400px] text-emerald-400 gap-2">
+                      <RefreshCw className="w-5 h-5 animate-spin" />
+                      <span className="text-sm font-semibold">Cargando WhatsApp Web CRM...</span>
+                    </div>
+                  }
+                >
+                  <WhatsAppWebCloneView
+                    entities={crmEntities}
+                    invoices={crmInvoices}
+                    bcvRate={crmBcvRate}
+                    onAnalyzeReceiptOCR={(dataUrl, contact) => {
+                      setCrmOcrImageDataUrl(dataUrl);
+                      setCrmOcrClientPhone(contact?.telefonoE164);
+                      setCrmOcrModalOpen(true);
+                    }}
+                    onNavigateToFinance={() => setActiveModule('FINANZAS')}
+                    onEntityCreated={(newEntity) => {
+                      setCrmEntities((prev) => {
+                        const exists = prev.some((e) => e.id === newEntity.id);
+                        return exists ? prev.map((e) => (e.id === newEntity.id ? newEntity : e)) : [...prev, newEntity];
+                      });
+                    }}
+                  />
+                </React.Suspense>
+              )}
+            </div>
           </AuthGuard>
         )}
 
-        {/* Phase 2: Human Resources View - Bloqueado para OBRERO (Exclusivo ADMIN/SUPERADMIN) */}
+        {/* Phase 2: Human Resources View - Bloqueado para OBRERO y VENDEDOR */}
         {activeModule === 'RRHH' && (
           <AuthGuard
             requiredRole="ADMIN"
-            disallowedRoles={['OBRERO']}
+            disallowedRoles={['OBRERO', 'VENDEDOR', 'USUARIO']}
             resourceName="Gestión de Talento Humano & Nómina"
-            onRedirectToDefault={() => setActiveModule('INVENTARIOS')}
+            onRedirectToDefault={() => setActiveModule(isVendedorUser ? 'PANEL_CONTROL' : 'INVENTARIOS')}
           >
             <HumanResourcesDashboard />
           </AuthGuard>
         )}
 
-        {/* Phase 2: Active Module View */}
+        {/* Phase 2: Active Module View - Bloqueado para VENDEDOR */}
         {activeModule === 'INVENTARIOS' && (
-          <InventoryManagement onNavigateToFinance={() => setActiveModule('FINANZAS')} />
+          <AuthGuard
+            disallowedRoles={['VENDEDOR', 'USUARIO']}
+            resourceName="Biomasa y Lotes"
+            onRedirectToDefault={() => setActiveModule('PANEL_CONTROL')}
+          >
+            <InventoryManagement onNavigateToFinance={() => setActiveModule('FINANZAS')} />
+          </AuthGuard>
         )}
 
-        {/* Phase 1: Telemetry & Engine View */}
-        {activeModule === 'TELEMETRIA' && (
+        {/* Phase 1: Telemetry & Engine View - Bloqueado para VENDEDOR */}
+        {activeModule === 'TELEMETRIA' && !isVendedorUser && (
           <div className="space-y-6">
             {/* Phase Verification Banner */}
             <div className="p-4 sm:p-5 rounded-2xl bg-emerald-950/30 border border-emerald-500/30 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">

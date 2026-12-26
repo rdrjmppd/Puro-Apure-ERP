@@ -25,7 +25,12 @@ import {
   sanitizeLiveContextByRole,
 } from '../services/fabiContextBuilder';
 import { InventoryService } from '../services/inventoryService';
+import {
+  SalesCollectionsService,
+  computeInstallmentDelayStatus,
+} from '../services/salesCollectionsService';
 import { BiologicalBatch, InventoryItem } from '../types/inventory';
+import { AgendaCobranzaItem, VentaComercial } from '../types/salesCollections';
 import { StartupAlertDigest } from '../types/purchasing';
 import { BillingInvoice } from '../types/finance';
 import { SyncEngineStatus } from '../services/offlineSyncEngine';
@@ -118,14 +123,16 @@ export const FloatingAIAssistant: React.FC<FloatingAIAssistantProps> = ({
   const [showTooltip, setShowTooltip] = useState(false);
   const [liveBatches, setLiveBatches] = useState<BiologicalBatch[]>([]);
   const [liveInventoryItems, setLiveInventoryItems] = useState<InventoryItem[]>([]);
+  const [sellerSales, setSellerSales] = useState<VentaComercial[]>([]);
+  const [sellerAgenda, setSellerAgenda] = useState<AgendaCobranzaItem[]>([]);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const lastSendTimeRef = useRef<number>(0);
 
-  // Lectura en vivo de lotes e inventario respetando estrictamente permisos (bloqueada para USUARIO)
+  // Lectura en vivo de lotes e inventario respetando estrictamente permisos (bloqueada para USUARIO y VENDEDOR)
   useEffect(() => {
-    if (effectiveRole === 'USUARIO') {
+    if (effectiveRole === 'USUARIO' || effectiveRole === 'VENDEDOR') {
       setLiveBatches([]);
       setLiveInventoryItems([]);
       return;
@@ -143,6 +150,29 @@ export const FloatingAIAssistant: React.FC<FloatingAIAssistantProps> = ({
       unsubInventory();
     };
   }, [effectiveRole]);
+
+  // Lectura en vivo exclusiva de VENDEDOR sobre sus propios registros de Ventas y Cobranza
+  useEffect(() => {
+    if (effectiveRole !== 'VENDEDOR' || !userProfile?.uid) {
+      setSellerSales([]);
+      setSellerAgenda([]);
+      return;
+    }
+
+    const unsubSales = SalesCollectionsService.subscribeSales(
+      { role: 'VENDEDOR', uid: userProfile.uid },
+      (sales) => setSellerSales(sales)
+    );
+    const unsubAgenda = SalesCollectionsService.subscribeAgenda(
+      { role: 'VENDEDOR', uid: userProfile.uid },
+      (items) => setSellerAgenda(items)
+    );
+
+    return () => {
+      unsubSales();
+      unsubAgenda();
+    };
+  }, [effectiveRole, userProfile?.uid]);
 
   // Construcción del snapshot operativo en vivo estrictamente sanitizado por rol
   const liveContext = useMemo<FabiLiveOperationalSnapshot>(() => {
@@ -188,11 +218,43 @@ export const FloatingAIAssistant: React.FC<FloatingAIAssistantProps> = ({
       0
     );
 
+    const sellerSalesSummary =
+      effectiveRole === 'VENDEDOR'
+        ? (() => {
+            let totalSoldUSD = 0;
+            let totalCollectedUSD = 0;
+            let totalPendingUSD = 0;
+            let overdueInstallmentsCount = 0;
+            for (const sale of sellerSales) {
+              totalSoldUSD += sale.montoTotalUSD;
+              totalCollectedUSD += sale.montoCobradoUSD;
+              totalPendingUSD += sale.saldoPendienteUSD;
+              overdueInstallmentsCount += sale.planPagos.filter((cuota) => {
+                const pendiente = cuota.montoPlanificadoUSD - cuota.montoCobradoUSD;
+                if (pendiente <= 0) return false;
+                return computeInstallmentDelayStatus(cuota.fechaPlanificada).estado === 'ATRASADO';
+              }).length;
+            }
+            const pendingAgendaCount = sellerAgenda.filter(
+              (a) => a.estado === 'PLANIFICADA'
+            ).length;
+            return {
+              totalSalesCount: sellerSales.length,
+              totalSoldUSD,
+              totalCollectedUSD,
+              totalPendingUSD,
+              overdueInstallmentsCount,
+              pendingAgendaCount,
+            };
+          })()
+        : undefined;
+
     return sanitizeLiveContextByRole(effectiveRole, {
       capturedAt: Date.now(),
       isOnline: isOnline && (syncStatus ? syncStatus.isOnline : true),
       pendingOfflineMutations: syncStatus?.pendingCount ?? 0,
       bcvRate: bcvRate && bcvRate > 1 ? bcvRate : undefined,
+      sellerSalesSummary,
       activeBatches,
       inventorySummary: {
         totalItems: liveInventoryItems.length,
@@ -229,6 +291,8 @@ export const FloatingAIAssistant: React.FC<FloatingAIAssistantProps> = ({
     isOnline,
     syncStatus,
     bcvRate,
+    sellerSales,
+    sellerAgenda,
     liveBatches,
     liveInventoryItems.length,
     alertsDigest,
@@ -267,9 +331,11 @@ export const FloatingAIAssistant: React.FC<FloatingAIAssistantProps> = ({
       const welcomeText =
         effectiveRole === 'OBRERO'
           ? `¡Hola, ${displayName}! Soy Fabi, tu apoyo en granja dentro de Puro Apure ERP.\n\nEstoy al tanto de tus lotes activos y alertas de almacén para ayudarte con pesajes, controles diarios, consumo de alimento y modo offline. ¿En qué te echo una mano hoy?`
+          : effectiveRole === 'VENDEDOR'
+          ? `¡Hola, ${displayName}! Soy Fabi, tu apoyo comercial en Puro Apure ERP.\n\nPuedo ayudarte a registrar tus ventas con plan de pagos automático, cargar cobros con comprobante, gestionar tu agenda de visitas/llamadas y trabajar sin conexión. ¿Qué revisamos hoy?`
           : effectiveRole === 'USUARIO'
           ? `¡Hola, ${displayName}! Soy Fabi, la asistente de Puro Apure ERP.\n\nPuedo explicarte qué permisos tiene tu cuenta, cómo funciona la tasa oficial BCV o cómo usar el modo offline. ¿Qué consulta tienes hoy?`
-          : `¡Hola, ${displayName}! Soy Fabi, tu asistente en Puro Apure ERP.\n\nPuedo ayudarte con tus lotes activos, alertas de almacén, compras y Días Calle, finanzas BCV/EBITDA, CRM WhatsApp, lector OCR y nómina con los datos vivos de tu operación. ¿Qué revisamos ahora?`;
+          : `¡Hola, ${displayName}! Soy Fabi, tu asistente en Puro Apure ERP.\n\nPuedo ayudarte con tus lotes activos, ventas y cobranza, alertas de almacén, compras y Días Calle, finanzas BCV/EBITDA, CRM WhatsApp, lector OCR y nómina con los datos vivos de tu operación. ¿Qué revisamos ahora?`;
 
       setMessages([
         {
@@ -533,10 +599,16 @@ Fecha: ${new Date().toLocaleString()}
     ]);
   };
 
-  // Sugerencias dinámicas según módulo activo y rol exacto (incluyendo USUARIO)
+  // Sugerencias dinámicas según módulo activo y rol exacto (incluyendo VENDEDOR y USUARIO)
   const suggestions =
     effectiveRole === 'OBRERO'
       ? currentMeta.obreroSuggestions
+      : effectiveRole === 'VENDEDOR'
+      ? currentMeta.vendedorSuggestions || [
+          '¿Cómo registro una venta por cuotas?',
+          '¿Cómo están mis ventas y cobros pendientes?',
+          '¿Qué pasa si registro una venta sin internet?',
+        ]
       : effectiveRole === 'USUARIO'
       ? currentMeta.usuarioSuggestions
       : currentMeta.adminSuggestions;
@@ -816,9 +888,13 @@ Fecha: ${new Date().toLocaleString()}
                   isOnline
                     ? effectiveRole === 'OBRERO'
                       ? 'Pregúntame sobre tus lotes, pesajes o alertas...'
+                      : effectiveRole === 'VENDEDOR'
+                      ? 'Pregúntame sobre ventas, cuotas, cobros o tu agenda...'
                       : effectiveRole === 'USUARIO'
                       ? 'Pregúntame sobre permisos, tasa BCV o modo offline...'
-                      : 'Consulta sobre lotes, facturas, BCV, CRM o errores...'
+                      : 'Consulta sobre lotes, ventas, facturas, BCV, CRM o errores...'
+                    : effectiveRole === 'VENDEDOR'
+                    ? 'Fabi en modo local: consulta tus ventas, cobros o agenda...'
                     : 'Fabi en modo local: consulta tus lotes, pesajes o alertas...'
                 }
                 disabled={isTyping}

@@ -19,8 +19,12 @@
         },
         "role": {
           "type": "string",
-          "enum": ["SUPERADMIN", "ADMIN", "USUARIO"],
+          "enum": ["SUPERADMIN", "ADMIN", "VENDEDOR", "OBRERO", "USUARIO"],
           "description": "Authorization level in the agroindustrial ERP"
+        },
+        "telefono": {
+          "type": "string",
+          "description": "Contact phone number (mandatory for VENDEDOR, editable by ADMIN and SUPERADMIN)"
         },
         "createdAt": {
           "type": "string",
@@ -523,6 +527,108 @@
         "totalVES": { "type": "number" }
       },
       "required": ["id", "invoiceNumber", "totalUSD"]
+    },
+    "ClienteDirectorioBasico": {
+      "title": "ClienteDirectorioBasico",
+      "description": "Basic client identification directory for sellers without balances or debt amounts",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "rifCedula": { "type": "string" },
+        "city": { "type": "string" },
+        "phone": { "type": "string" },
+        "source": { "type": "string", "enum": ["DUAL_ENTITY", "VENDEDOR"] },
+        "createdByVendedorUid": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "name", "rifCedula"]
+    },
+    "VentaComercial": {
+      "title": "VentaComercial",
+      "description": "Commercial sale registered by VENDEDOR with immutable core fields and auto-generated payment schedule",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "vendedorUid": { "type": "string" },
+        "vendedorNombre": { "type": "string" },
+        "vendedorTelefono": { "type": "string" },
+        "registradoEn": { "type": "string" },
+        "clienteId": { "type": "string" },
+        "clienteNombre": { "type": "string" },
+        "clienteRifCedula": { "type": "string" },
+        "condicionCliente": { "type": "string", "enum": ["PRIMERA_VEZ", "RECURRENTE"] },
+        "productoNombre": { "type": "string" },
+        "cantidad": { "type": "number" },
+        "precioUnitarioUSD": { "type": "number" },
+        "montoTotalUSD": { "type": "number" },
+        "fechaVenta": { "type": "string" },
+        "modalidadVenta": { "type": "string", "enum": ["CONTADO", "CREDITO", "CUOTAS"] },
+        "montoInicialUSD": { "type": "number" },
+        "numeroCuotas": { "type": "number" },
+        "fechaVencimiento": { "type": "string" },
+        "planPagos": { "type": "array" },
+        "montoCobradoUSD": { "type": "number" },
+        "saldoPendienteUSD": { "type": "number" },
+        "estadoCobranza": { "type": "string", "enum": ["PENDIENTE", "PARCIAL", "SALDADO", "ATRASADO"] }
+      },
+      "required": [
+        "id", "vendedorUid", "vendedorNombre", "registradoEn",
+        "clienteId", "clienteNombre", "clienteRifCedula", "condicionCliente",
+        "productoNombre", "cantidad", "precioUnitarioUSD", "montoTotalUSD",
+        "fechaVenta", "modalidadVenta", "planPagos",
+        "montoCobradoUSD", "saldoPendienteUSD", "estadoCobranza"
+      ]
+    },
+    "CobroComercial": {
+      "title": "CobroComercial",
+      "description": "Collection payment registered by VENDEDOR linked to a VentaComercial",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "ventaId": { "type": "string" },
+        "cuotaNumero": { "type": "number" },
+        "vendedorUid": { "type": "string" },
+        "vendedorNombre": { "type": "string" },
+        "clienteId": { "type": "string" },
+        "clienteNombre": { "type": "string" },
+        "montoCobradoUSD": { "type": "number" },
+        "fechaPlanificada": { "type": "string" },
+        "fechaCobro": { "type": "string" },
+        "horaCobro": { "type": "string" },
+        "registradoEn": { "type": "string" },
+        "metodoPago": { "type": "string" },
+        "referencia": { "type": "string" },
+        "comprobanteUrl": { "type": "string" },
+        "estadoPuntualidad": { "type": "string", "enum": ["COBRADO_AL_DIA", "ATRASADO"] },
+        "diasAtraso": { "type": "number" }
+      },
+      "required": [
+        "id", "ventaId", "vendedorUid", "vendedorNombre",
+        "clienteId", "clienteNombre", "montoCobradoUSD",
+        "fechaCobro", "horaCobro", "registradoEn",
+        "metodoPago", "estadoPuntualidad"
+      ]
+    },
+    "AgendaCobranza": {
+      "title": "AgendaCobranza",
+      "description": "Planned collection visits and calls registered by VENDEDOR",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "vendedorUid": { "type": "string" },
+        "vendedorNombre": { "type": "string" },
+        "clienteId": { "type": "string" },
+        "clienteNombre": { "type": "string" },
+        "ventaId": { "type": "string" },
+        "tipo": { "type": "string", "enum": ["VISITA", "LLAMADA"] },
+        "fechaPlanificada": { "type": "string" },
+        "estado": { "type": "string", "enum": ["PLANIFICADA", "REALIZADA", "REPROGRAMADA", "NO_LOCALIZADO"] },
+        "resultado": { "type": "string" },
+        "registradoEn": { "type": "string" }
+      },
+      "required": ["id", "vendedorUid", "vendedorNombre", "clienteId", "clienteNombre", "tipo", "fechaPlanificada", "estado", "registradoEn"]
     }
   },
   "firestore": {
@@ -585,6 +691,30 @@
         "$ref": "#/entities/ProformaInvoice"
       },
       "description": "Proforma invoices with credit terms and livestock batch traceability"
+    },
+    "/clientes_directorio_basico/{clienteId}": {
+      "schema": {
+        "$ref": "#/entities/ClienteDirectorioBasico"
+      },
+      "description": "Basic client directory (name, RIF, city, phone only — zero balances) synced with dual_entities"
+    },
+    "/ventas_comerciales/{ventaId}": {
+      "schema": {
+        "$ref": "#/entities/VentaComercial"
+      },
+      "description": "Commercial sales registered by sellers and monitored by admins in CRM"
+    },
+    "/cobros_comerciales/{cobroId}": {
+      "schema": {
+        "$ref": "#/entities/CobroComercial"
+      },
+      "description": "Collection payments registered by sellers with delay tracking and optional receipt"
+    },
+    "/agenda_cobranza/{actividadId}": {
+      "schema": {
+        "$ref": "#/entities/AgendaCobranza"
+      },
+      "description": "Planned seller collection visits and phone calls"
     }
   }
 }

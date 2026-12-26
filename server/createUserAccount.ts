@@ -2,27 +2,32 @@
  * Cloud Function / Backend Core: createUserAccount
  * Gestiona la creación de usuarios con Custom Claims criptográficos, validación de autoridad SUPERADMIN
  * y persistencia física canónica directa en Firestore Backend.
+ * Roles soportados: SUPERADMIN, ADMIN, VENDEDOR, OBRERO.
  */
 
 import admin, { isPermissionDeniedError } from './firebaseAdmin';
 import { verifyRoleAuthorization } from './authMiddleware';
 
+export type ProvisionableRole = 'SUPERADMIN' | 'ADMIN' | 'VENDEDOR' | 'OBRERO';
+
 export interface CreateUserRequest {
   email: string;
   password?: string;
   displayName: string;
-  role: 'SUPERADMIN' | 'ADMIN' | 'OBRERO';
+  role: ProvisionableRole;
+  telefono?: string;
   callerUid?: string;
   callerEmail?: string;
   callerRole?: string;
 }
 
 export interface CustomClaimsPayload {
-  role: 'SUPERADMIN' | 'ADMIN' | 'OBRERO';
+  role: ProvisionableRole;
   isSuperAdmin: boolean;
   isAdmin: boolean;
+  isVendedor: boolean;
   isObrero: boolean;
-  accessTier: 'ROOT' | 'MANAGEMENT' | 'OPERATIVE';
+  accessTier: 'ROOT' | 'MANAGEMENT' | 'COMMERCIAL' | 'OPERATIVE';
   grantedAt: string;
 }
 
@@ -32,17 +37,101 @@ export interface CreateUserResponse {
   uid?: string;
   email?: string;
   displayName?: string;
-  role?: 'SUPERADMIN' | 'ADMIN' | 'OBRERO';
+  role?: ProvisionableRole;
+  telefono?: string;
   claims?: CustomClaimsPayload;
   error?: string;
+}
+
+const PHONE_ALLOWED_CHARS = /^[+]?[0-9\s\-()]{7,24}$/;
+
+export function validatePhoneField(
+  rawPhone: string | undefined,
+  required: boolean
+): { valid: boolean; normalized: string; error?: string } {
+  const trimmed = typeof rawPhone === 'string' ? rawPhone.trim() : '';
+  if (!trimmed) {
+    if (required) {
+      return {
+        valid: false,
+        normalized: '',
+        error: 'TELEFONO_OBLIGATORIO: El número de teléfono es obligatorio para el rol VENDEDOR.',
+      };
+    }
+    return { valid: true, normalized: '' };
+  }
+
+  const digitsCount = trimmed.replace(/\D/g, '').length;
+  if (!PHONE_ALLOWED_CHARS.test(trimmed) || digitsCount < 7 || digitsCount > 15) {
+    return {
+      valid: false,
+      normalized: '',
+      error: 'TELEFONO_INVALIDO: Ingrese un número de teléfono válido (entre 7 y 15 dígitos).',
+    };
+  }
+
+  return { valid: true, normalized: trimmed };
+}
+
+export function validateCreateUserInput(reqBody: Partial<CreateUserRequest>): {
+  valid: boolean;
+  status?: number;
+  error?: string;
+  cleanEmail?: string;
+  cleanDisplayName?: string;
+  normalizedPhone?: string;
+} {
+  const email = typeof reqBody.email === 'string' ? reqBody.email.trim().toLowerCase() : '';
+  const displayName = typeof reqBody.displayName === 'string' ? reqBody.displayName.trim() : '';
+  const role = reqBody.role;
+
+  if (!email || !email.includes('@')) {
+    return { valid: false, status: 400, error: 'Dirección de correo electrónico inválida.' };
+  }
+
+  if (!displayName) {
+    return { valid: false, status: 400, error: 'El nombre completo del usuario es obligatorio.' };
+  }
+
+  const validRoles: readonly ProvisionableRole[] = ['SUPERADMIN', 'ADMIN', 'VENDEDOR', 'OBRERO'];
+  if (!role || !validRoles.includes(role)) {
+    return {
+      valid: false,
+      status: 400,
+      error: `Rol inválido: ${role}. Los roles permitidos son: SUPERADMIN, ADMIN, VENDEDOR, OBRERO.`,
+    };
+  }
+
+  const phoneCheck = validatePhoneField(reqBody.telefono, role === 'VENDEDOR');
+  if (!phoneCheck.valid) {
+    return { valid: false, status: 400, error: phoneCheck.error };
+  }
+
+  return {
+    valid: true,
+    cleanEmail: email,
+    cleanDisplayName: displayName,
+    normalizedPhone: phoneCheck.normalized,
+  };
+}
+
+function resolveAccessTier(role: ProvisionableRole): CustomClaimsPayload['accessTier'] {
+  switch (role) {
+    case 'SUPERADMIN':
+      return 'ROOT';
+    case 'ADMIN':
+      return 'MANAGEMENT';
+    case 'VENDEDOR':
+      return 'COMMERCIAL';
+    default:
+      return 'OPERATIVE';
+  }
 }
 
 export async function createUserAccountHandler(
   reqBody: CreateUserRequest,
   authHeader?: string
 ): Promise<CreateUserResponse> {
-  const { email, password, displayName, role } = reqBody;
-
   // 1. Verificación criptográfica estricta: Solo SUPERADMIN con token válido
   const authCheck = await verifyRoleAuthorization(authHeader, ['SUPERADMIN']);
   if (!authCheck.authorized) {
@@ -53,35 +142,21 @@ export async function createUserAccountHandler(
     };
   }
 
-  // 2. Validación de Campos
-  if (!email || !email.includes('@')) {
+  // 2. Validación de Campos (incluyendo teléfono obligatorio para VENDEDOR)
+  const validation = validateCreateUserInput(reqBody);
+  if (!validation.valid) {
     return {
       success: false,
-      status: 400,
-      error: 'Dirección de correo electrónico inválida.',
+      status: validation.status || 400,
+      error: validation.error,
     };
   }
 
-  if (!displayName || !displayName.trim()) {
-    return {
-      success: false,
-      status: 400,
-      error: 'El nombre completo del usuario es obligatorio.',
-    };
-  }
-
-  const validRoles = ['SUPERADMIN', 'ADMIN', 'OBRERO'] as const;
-  if (!validRoles.includes(role as any)) {
-    return {
-      success: false,
-      status: 400,
-      error: `Rol inválido: ${role}. Los roles permitidos son: SUPERADMIN, ADMIN, OBRERO.`,
-    };
-  }
-
-  const cleanEmail = email.trim().toLowerCase();
-  const cleanDisplayName = displayName.trim();
-  const rawPassword = password || 'Apure2026*';
+  const role = reqBody.role;
+  const cleanEmail = validation.cleanEmail!;
+  const cleanDisplayName = validation.cleanDisplayName!;
+  const normalizedPhone = validation.normalizedPhone || '';
+  const rawPassword = reqBody.password || 'Apure2026*';
 
   // Paso Crítico 1: Creación física del usuario en Firebase Authentication (Admin SDK vía ADC)
   let userRecord: { uid: string };
@@ -94,7 +169,6 @@ export async function createUserAccountHandler(
   } catch (authError: any) {
     if (authError?.code === 'auth/email-already-in-use') {
       try {
-        // Si ya existe en Firebase Auth, recuperamos el usuario y sincronizamos credenciales y perfil
         const existingUser = await admin.auth().getUserByEmail(cleanEmail);
         userRecord = await admin.auth().updateUser(existingUser.uid, {
           password: rawPassword,
@@ -135,6 +209,7 @@ export async function createUserAccountHandler(
       role,
       isSuperAdmin: role === 'SUPERADMIN',
       isAdmin: role === 'ADMIN' || role === 'SUPERADMIN',
+      isVendedor: role === 'VENDEDOR',
       isObrero: role === 'OBRERO',
     });
   } catch (claimsErr: any) {
@@ -145,40 +220,44 @@ export async function createUserAccountHandler(
     role,
     isSuperAdmin: role === 'SUPERADMIN',
     isAdmin: role === 'ADMIN' || role === 'SUPERADMIN',
+    isVendedor: role === 'VENDEDOR',
     isObrero: role === 'OBRERO',
-    accessTier: role === 'SUPERADMIN' ? 'ROOT' : role === 'ADMIN' ? 'MANAGEMENT' : 'OPERATIVE',
+    accessTier: resolveAccessTier(role),
     grantedAt: new Date().toISOString(),
   };
 
   // Paso Crítico 3: Registro del usuario en Cloud Firestore
   try {
-    await admin.firestore().collection('users').doc(userRecord.uid).set({
+    const profileDoc: Record<string, any> = {
       uid: userRecord.uid,
       email: cleanEmail,
       displayName: cleanDisplayName,
-      role: role,
+      role,
       claims,
       createdAt: admin.firestore.FieldValue.serverTimestamp(),
       updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-    });
+    };
+    if (normalizedPhone) {
+      profileDoc.telefono = normalizedPhone;
+    }
+    await admin.firestore().collection('users').doc(userRecord.uid).set(profileDoc, { merge: true });
   } catch (fsErr: any) {
     console.warn('[createUserAccountHandler] Advertencia al persistir en Firestore (operando en modo Auth-First SSoT):', fsErr.message);
   }
 
-  // Respuesta exitosa HTTP 200 con el UID físico creado en Firebase Authentication
   return {
     success: true,
     uid: userRecord.uid,
     email: cleanEmail,
     displayName: cleanDisplayName,
     role,
+    ...(normalizedPhone ? { telefono: normalizedPhone } : {}),
     claims,
   };
 }
 
 export async function listUsersHandler(): Promise<{ success: boolean; users: any[]; error?: string }> {
   try {
-    // SSoT Primario: Cuentas reales creadas físicamente en Firebase Authentication
     const authResult = await admin.auth().listUsers(100);
     const authUsersMap = new Map<string, any>();
 
@@ -190,6 +269,8 @@ export async function listUsersHandler(): Promise<{ success: boolean; users: any
           ? 'SUPERADMIN'
           : claims.isAdmin
           ? 'ADMIN'
+          : claims.isVendedor
+          ? 'VENDEDOR'
           : claims.isObrero
           ? 'OBRERO'
           : 'USUARIO');
@@ -205,7 +286,6 @@ export async function listUsersHandler(): Promise<{ success: boolean; users: any
       });
     }
 
-    // Enriquecimiento secundario desde Cloud Firestore si está disponible
     try {
       const snap = await admin.firestore().collection('users').get();
       snap.forEach((docSnap) => {

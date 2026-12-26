@@ -41,7 +41,7 @@ async function fetchUserRoleViaFirestoreRest(uid: string, bearerToken: string): 
     if (!resp.ok) return null;
     const docData = (await resp.json()) as { fields?: { role?: { stringValue?: string } } };
     const dbRole = String(docData?.fields?.role?.stringValue || '').toUpperCase();
-    if (dbRole === 'SUPERADMIN' || dbRole === 'ADMIN' || dbRole === 'OBRERO') {
+    if (dbRole === 'SUPERADMIN' || dbRole === 'ADMIN' || dbRole === 'VENDEDOR' || dbRole === 'OBRERO') {
       return dbRole;
     }
   } catch {
@@ -50,7 +50,7 @@ async function fetchUserRoleViaFirestoreRest(uid: string, bearerToken: string): 
   return null;
 }
 
-export type AppRole = 'SUPERADMIN' | 'ADMIN' | 'OBRERO' | 'USUARIO';
+export type AppRole = 'SUPERADMIN' | 'ADMIN' | 'VENDEDOR' | 'OBRERO' | 'USUARIO';
 
 export interface AuthVerificationResult {
   authorized: boolean;
@@ -105,6 +105,9 @@ function resolveRoleFromClaims(decoded: Record<string, any>): AppRole {
   }
   if (claimRole === 'ADMIN' || decoded.isAdmin === true) {
     return 'ADMIN';
+  }
+  if (claimRole === 'VENDEDOR' || decoded.isVendedor === true) {
+    return 'VENDEDOR';
   }
   if (claimRole === 'OBRERO' || decoded.isObrero === true) {
     return 'OBRERO';
@@ -211,7 +214,7 @@ export async function verifyFirebaseBearerToken(
         resolvedFromAdmin = true;
         if (profileSnap.exists) {
           const dbRole = String(profileSnap.data()?.role || '').toUpperCase();
-          if (dbRole === 'SUPERADMIN' || dbRole === 'ADMIN' || dbRole === 'OBRERO') {
+          if (dbRole === 'SUPERADMIN' || dbRole === 'ADMIN' || dbRole === 'VENDEDOR' || dbRole === 'OBRERO') {
             role = dbRole;
           }
         }

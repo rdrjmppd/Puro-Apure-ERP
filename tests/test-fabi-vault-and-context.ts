@@ -67,6 +67,7 @@ async function runSuite() {
   const expectedModules: FabiVaultModuleId[] = [
     'DASHBOARD',
     'INVENTARIOS',
+    'VENTAS_COBRANZA',
     'FINANZAS',
     'COMPRAS_CXP',
     'CRM',
@@ -78,8 +79,8 @@ async function runSuite() {
   ];
 
   assert(
-    Object.keys(FABI_VAULT_MODULES).length === 10,
-    'Vault contiene exactamente los 10 módulos reales del ERP'
+    Object.keys(FABI_VAULT_MODULES).length === 11,
+    'Vault contiene exactamente los 11 módulos reales del ERP'
   );
 
   for (const modId of expectedModules) {

@@ -18,8 +18,8 @@ interface AuthGuardProps {
   fallback?: React.ReactNode;
   redirectToLogin?: () => void;
   // Validación granular opcional por ruta/módulo
-  requiredRole?: 'SUPERADMIN' | 'ADMIN' | 'OBRERO' | 'AUTHENTICATED';
-  disallowedRoles?: ('SUPERADMIN' | 'ADMIN' | 'OBRERO' | 'USUARIO')[];
+  requiredRole?: 'SUPERADMIN' | 'ADMIN' | 'VENDEDOR' | 'OBRERO' | 'AUTHENTICATED';
+  disallowedRoles?: ('SUPERADMIN' | 'ADMIN' | 'VENDEDOR' | 'OBRERO' | 'USUARIO')[];
   resourceName?: string;
   onRedirectToDefault?: () => void;
 }
@@ -33,7 +33,7 @@ export const AuthGuard: React.FC<AuthGuardProps> = ({
   resourceName = 'Módulo Protegido',
   onRedirectToDefault,
 }) => {
-  const { currentUser, userProfile, loading, isSuperAdmin, isAdmin, isObrero, role } = useAuth();
+  const { currentUser, userProfile, loading, isSuperAdmin, isAdmin, isVendedor, isObrero, role } = useAuth();
 
   React.useEffect(() => {
     if (!loading && !currentUser) {
@@ -111,6 +111,9 @@ export const AuthGuard: React.FC<AuthGuardProps> = ({
   } else if (requiredRole === 'ADMIN' && !isAdmin) {
     isAccessDenied = true;
     denialReason = `El recurso "${resourceName}" requiere privilegios administrativos (ADMIN o SUPERADMIN).`;
+  } else if (requiredRole === 'VENDEDOR' && !isVendedor && !isAdmin) {
+    isAccessDenied = true;
+    denialReason = `El recurso "${resourceName}" requiere rol VENDEDOR, ADMIN o SUPERADMIN.`;
   }
 
   // Renderizado de Bloqueo por Permisos Insuficientes
@@ -134,7 +137,7 @@ export const AuthGuard: React.FC<AuthGuardProps> = ({
         <div className="p-3 bg-slate-950 rounded-2xl border border-slate-800 text-left space-y-1 font-mono text-[11px] text-slate-400">
           <div><strong className="text-slate-300">Usuario:</strong> {userProfile?.email}</div>
           <div><strong className="text-slate-300">Rol Activo:</strong> <span className="text-purple-400 font-bold">{role}</span></div>
-          <div><strong className="text-slate-300">Nivel de Acceso:</strong> {isSuperAdmin ? 'ROOT' : isAdmin ? 'MANAGEMENT' : isObrero ? 'OPERATIVE (Campo)' : 'GUEST'}</div>
+          <div><strong className="text-slate-300">Nivel de Acceso:</strong> {isSuperAdmin ? 'ROOT' : isAdmin ? 'MANAGEMENT' : isVendedor ? 'COMMERCIAL (Ventas y Cobranza)' : isObrero ? 'OPERATIVE (Campo)' : 'GUEST'}</div>
         </div>
 
         {onRedirectToDefault && (
@@ -161,8 +164,8 @@ export function withAuthGuard<P extends object>(
   Component: React.ComponentType<P>,
   options?: {
     fallback?: React.ReactNode;
-    requiredRole?: 'SUPERADMIN' | 'ADMIN' | 'OBRERO' | 'AUTHENTICATED';
-    disallowedRoles?: ('SUPERADMIN' | 'ADMIN' | 'OBRERO' | 'USUARIO')[];
+    requiredRole?: 'SUPERADMIN' | 'ADMIN' | 'VENDEDOR' | 'OBRERO' | 'AUTHENTICATED';
+    disallowedRoles?: ('SUPERADMIN' | 'ADMIN' | 'VENDEDOR' | 'OBRERO' | 'USUARIO')[];
     resourceName?: string;
   }
 ): React.FC<P> {

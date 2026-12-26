@@ -357,6 +357,22 @@ export class FinanceService {
       lastUpdatedTimestamp: Date.now(),
     });
 
+    // Proyección básica sin saldos para el directorio de clientes de Ventas y Cobranza
+    const isClientRole = Array.isArray(record.roles) && record.roles.includes('CLIENTE');
+    const nowIso = new Date().toISOString();
+    const basicClientProjection = isClientRole
+      ? sanitizeFirestorePayload({
+          id: record.id,
+          name: record.name,
+          rifCedula: record.rifCedula,
+          ...(record.city ? { city: record.city } : {}),
+          ...(record.phone ? { phone: record.phone } : {}),
+          source: 'DUAL_ENTITY',
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        })
+      : null;
+
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       await offlineSyncEngine.enqueueMutation(
         ENTITIES_COLLECTION,
@@ -365,12 +381,24 @@ export class FinanceService {
         record,
         { offline: true }
       );
+      if (basicClientProjection) {
+        await offlineSyncEngine.enqueueMutation(
+          'clientes_directorio_basico',
+          entity.id,
+          'SET',
+          basicClientProjection,
+          { offline: true }
+        );
+      }
       return;
     }
 
     try {
       const batch = writeBatch(db);
       batch.set(docRef, record, { merge: true });
+      if (basicClientProjection) {
+        batch.set(doc(db, 'clientes_directorio_basico', entity.id), basicClientProjection, { merge: true });
+      }
       await batch.commit();
     } catch (e) {
       console.warn('Entidad dual guardada en buffer offline por fallo de red:', e);
@@ -381,6 +409,15 @@ export class FinanceService {
         record,
         { offline: true }
       );
+      if (basicClientProjection) {
+        await offlineSyncEngine.enqueueMutation(
+          'clientes_directorio_basico',
+          entity.id,
+          'SET',
+          basicClientProjection,
+          { offline: true }
+        );
+      }
     }
   }
 

@@ -27,36 +27,48 @@ export function useStartupAlerts({
   autoOpenOnStartup = true,
 }: UseStartupAlertsOptions = {}) {
   const canViewPayables = canRoleAccessPayableAlerts(userRole);
-  const isObrero = !canViewPayables;
+  const canViewInventoryAlerts =
+    userRole === 'SUPERADMIN' || userRole === 'ADMIN' || userRole === 'OBRERO';
+  const isObrero = userRole === 'OBRERO';
 
   const [items, setItems] = useState<InventoryItem[]>([]);
   const [configsMap, setConfigsMap] = useState<Map<string, SupplyAlertConfig>>(new Map());
   const [invoices, setInvoices] = useState<PurchaseInvoice[]>([]);
-  const [inventorySynced, setInventorySynced] = useState<boolean>(false);
+  const [inventorySynced, setInventorySynced] = useState<boolean>(!canViewInventoryAlerts);
   const [invoicesSynced, setInvoicesSynced] = useState<boolean>(!canViewPayables);
   const [isModalOpen, setIsModalOpen] = useState<boolean>(false);
   const [hasEvaluatedInitial, setHasEvaluatedInitial] = useState<boolean>(false);
 
-  // 1. Subscribe to inventory & (only for ADMIN/SUPERADMIN) purchase invoices
+  // 1. Subscribe to inventory (ADMIN/SUPERADMIN/OBRERO) & purchase invoices (ADMIN/SUPERADMIN)
+  // VENDEDOR y USUARIO no se suscriben a colecciones restringidas para evitar PERMISSION_DENIED.
   useEffect(() => {
-    setInventorySynced(false);
+    setInventorySynced(!canViewInventoryAlerts);
     setInvoicesSynced(!canViewPayables);
+
+    if (!canViewInventoryAlerts) {
+      setItems([]);
+      setConfigsMap(new Map());
+    }
     if (!canViewPayables) {
       setInvoices([]);
     }
 
-    const unsubInv = InventoryService.subscribeInventory((invList) => {
-      setItems(invList);
-      setInventorySynced(true);
-    });
+    let unsubInv = () => {};
+    let unsubConfigs = () => {};
+    if (canViewInventoryAlerts) {
+      unsubInv = InventoryService.subscribeInventory((invList) => {
+        setItems(invList);
+        setInventorySynced(true);
+      });
 
-    const unsubConfigs = PurchasingService.subscribeSupplyAlertConfigs((cfgList) => {
-      const map = new Map<string, SupplyAlertConfig>();
-      cfgList.forEach((c) => map.set(c.inventoryItemId, c));
-      setConfigsMap(map);
-    });
+      unsubConfigs = PurchasingService.subscribeSupplyAlertConfigs((cfgList) => {
+        const map = new Map<string, SupplyAlertConfig>();
+        cfgList.forEach((c) => map.set(c.inventoryItemId, c));
+        setConfigsMap(map);
+      });
+    }
 
-    // Solo ADMIN y SUPERADMIN se suscriben a purchase_invoices (OBRERO y USUARIO bloqueados)
+    // Solo ADMIN y SUPERADMIN se suscriben a purchase_invoices (OBRERO, VENDEDOR y USUARIO bloqueados)
     let unsubInvoices = () => {};
     if (canViewPayables) {
       unsubInvoices = PurchasingService.subscribePurchaseInvoices((invList) => {
@@ -70,7 +82,7 @@ export function useStartupAlerts({
       unsubConfigs();
       unsubInvoices();
     };
-  }, [canViewPayables]);
+  }, [canViewInventoryAlerts, canViewPayables]);
 
   // 2. Build live digest
   const digest: StartupAlertDigest = useMemo(() => {

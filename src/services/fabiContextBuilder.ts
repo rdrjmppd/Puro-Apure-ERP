@@ -63,7 +63,16 @@ export interface FabiLiveOperationalSnapshot {
     warningCount: number;
     lowStockItems: FabiLowStockSummary[];
   };
-  // Exclusivo ADMIN y SUPERADMIN (bloqueado a OBRERO y USUARIO)
+  // Visible únicamente para VENDEDOR (sus propias ventas, cobros y agenda)
+  sellerSalesSummary?: {
+    totalSalesCount: number;
+    totalSoldUSD: number;
+    totalCollectedUSD: number;
+    totalPendingUSD: number;
+    overdueInstallmentsCount: number;
+    pendingAgendaCount: number;
+  };
+  // Exclusivo ADMIN y SUPERADMIN (bloqueado a VENDEDOR, OBRERO y USUARIO)
   payablesSummary?: {
     overdueCount: number;
     dueSoonCount: number;
@@ -86,6 +95,7 @@ export function normalizeFabiRole(rawRole?: string): FabiRole {
   const upper = String(rawRole || '').toUpperCase().trim();
   if (upper === 'SUPERADMIN') return 'SUPERADMIN';
   if (upper === 'ADMIN') return 'ADMIN';
+  if (upper === 'VENDEDOR') return 'VENDEDOR';
   if (upper === 'OBRERO') return 'OBRERO';
   return 'USUARIO';
 }
@@ -97,13 +107,15 @@ export function isAdminOrSuperAdmin(role: FabiRole): boolean {
 export function getRolePermissionsSummary(role: FabiRole): string {
   switch (role) {
     case 'SUPERADMIN':
-      return 'Autoridad total: operaciones de granja, finanzas bimonetarias, Compras/CxP, CRM WhatsApp, OCR, RRHH/Nómina, gobernanza de usuarios, branding y esquemas.';
+      return 'Autoridad total: operaciones de granja, ventas y cobranza, finanzas bimonetarias, Compras/CxP, CRM WhatsApp, OCR, RRHH/Nómina, gobernanza de usuarios, branding y esquemas.';
     case 'ADMIN':
-      return 'Gestión operativa y administrativa: inventario/lotes, Panel Ejecutivo/P&L, finanzas BCV, Compras/CxP, CRM WhatsApp, OCR y RRHH/Nómina (sin creación de cuentas root ni edición de branding/esquemas).';
+      return 'Gestión operativa y administrativa: inventario/lotes, Panel Ejecutivo/P&L, ventas y cobranza, finanzas BCV, Compras/CxP, CRM WhatsApp, OCR y RRHH/Nómina (sin creación de cuentas root ni edición de branding/esquemas).';
+    case 'VENDEDOR':
+      return 'Gestión comercial propia: Panel Comercial y módulo Ventas y Cobranza (registro de ventas propias, plan de pagos, cobros propios y agenda propia de visitas/llamadas). Sin acceso a Finanzas BCV, Biomasa y Lotes, Compras/CxP, RRHH, CRM WhatsApp, Gobernanza IAM ni datos de otros vendedores.';
     case 'OBRERO':
       return 'Operación de granja: lotes activos, pesajes, controles diarios, consumo de insumos y alertas de almacén. Sin acceso a finanzas, EBITDA, facturas CxP, nómina de terceros, CRM ni datos de otros usuarios.';
     default:
-      return 'Acceso básico: orientación general de la plataforma y perfil propio. Sin acceso a lotes, inventario, finanzas, compras, CRM, RRHH ni datos de otros usuarios.';
+      return 'Acceso básico: orientación general de la plataforma y perfil propio. Sin acceso a lotes, inventario, ventas, finanzas, compras, CRM, RRHH ni datos de otros usuarios.';
   }
 }
 
@@ -114,6 +126,7 @@ export function sanitizeDisplayName(rawName?: string, role: FabiRole = 'USUARIO'
     .slice(0, 60);
   if (cleaned) return cleaned;
   if (role === 'OBRERO') return 'compañero';
+  if (role === 'VENDEDOR') return 'Vendedor';
   if (role === 'ADMIN' || role === 'SUPERADMIN') return 'Administrador';
   return 'Usuario';
 }
@@ -147,6 +160,22 @@ export function sanitizeLiveContextByRole(
 
   // USUARIO: solo estado básico y tasa BCV pública (cero datos operativos o financieros)
   if (role === 'USUARIO') {
+    return base;
+  }
+
+  // VENDEDOR: únicamente resumen propio de Ventas y Cobranza (NUNCA lotes, inventario, finanzas, CxP, CRM ni OCR)
+  if (role === 'VENDEDOR') {
+    if (raw?.sellerSalesSummary && typeof raw.sellerSalesSummary === 'object') {
+      const s = raw.sellerSalesSummary;
+      base.sellerSalesSummary = {
+        totalSalesCount: Math.max(0, Math.floor(Number(s.totalSalesCount) || 0)),
+        totalSoldUSD: Number((Math.max(0, Number(s.totalSoldUSD) || 0)).toFixed(2)),
+        totalCollectedUSD: Number((Math.max(0, Number(s.totalCollectedUSD) || 0)).toFixed(2)),
+        totalPendingUSD: Number((Math.max(0, Number(s.totalPendingUSD) || 0)).toFixed(2)),
+        overdueInstallmentsCount: Math.max(0, Math.floor(Number(s.overdueInstallmentsCount) || 0)),
+        pendingAgendaCount: Math.max(0, Math.floor(Number(s.pendingAgendaCount) || 0)),
+      };
+    }
     return base;
   }
 
@@ -286,6 +315,22 @@ export function formatOperationalContextForSystemPrompt(
 
   if (live.bcvRate) {
     lines.push(`   - Tasa oficial BCV vigente: Bs. ${live.bcvRate.toFixed(2)} / USD`);
+  }
+
+  if (user.role === 'VENDEDOR') {
+    if (live.sellerSalesSummary) {
+      const s = live.sellerSalesSummary;
+      lines.push(
+        `   - Ventas y Cobranza propias: ${s.totalSalesCount} venta(s) registrada(s), vendido $${s.totalSoldUSD.toFixed(
+          2
+        )} USD, cobrado $${s.totalCollectedUSD.toFixed(2)} USD, saldo pendiente $${s.totalPendingUSD.toFixed(
+          2
+        )} USD, ${s.overdueInstallmentsCount} cuota(s) atrasada(s), ${s.pendingAgendaCount} visita(s)/llamada(s) planificada(s).`
+      );
+    } else {
+      lines.push('   - Ventas y Cobranza propias: sin ventas propias cargadas en este momento.');
+    }
+    return lines.join('\n');
   }
 
   if (live.activeBatches && live.activeBatches.length > 0) {

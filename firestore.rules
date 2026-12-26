@@ -8,6 +8,7 @@ service cloud.firestore {
 
     // ==========================================
     // Hardened Helper Primitives & RBAC / ABAC
+    // Jerarquía: USUARIO < OBRERO < VENDEDOR < ADMIN < SUPERADMIN
     // ==========================================
     function isSignedIn() {
       return request.auth != null;
@@ -15,6 +16,10 @@ service cloud.firestore {
 
     function isValidId(id) {
       return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidPhone(phone) {
+      return phone is string && phone.size() >= 7 && phone.size() <= 24 && phone.matches('^[+]?[0-9\\s\\-()]{7,24}$');
     }
 
     function incoming() {
@@ -51,9 +56,19 @@ service cloud.firestore {
       );
     }
 
+    // Role Resolvers: VENDEDOR (Commercial Tier — entre OBRERO y ADMIN)
+    function isVendedor() {
+      return isSignedIn() && !isAdmin() && (
+        (request.auth.token.keys().hasAny(['role']) && request.auth.token.role == 'VENDEDOR') ||
+        (request.auth.token.keys().hasAny(['isVendedor']) && request.auth.token.isVendedor == true) ||
+        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'VENDEDOR')
+      );
+    }
+
     // Role Resolvers: OBRERO (Operative Tier)
     function isObrero() {
-      return isSignedIn() && !isAdmin() && (
+      return isSignedIn() && !isAdmin() && !isVendedor() && (
         (request.auth.token.keys().hasAny(['role']) && request.auth.token.role == 'OBRERO') ||
         (request.auth.token.keys().hasAny(['isObrero']) && request.auth.token.isObrero == true) ||
         (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
@@ -63,7 +78,7 @@ service cloud.firestore {
 
     // ==========================================
     // 2. System Schemas (Dynamic Schema Engine)
-    // EXCLUSIVO SUPERADMIN: Denegado a ADMIN y OBRERO
+    // EXCLUSIVO SUPERADMIN: Denegado a ADMIN, VENDEDOR y OBRERO
     // ==========================================
     match /system_schemas/{schemaId} {
       allow read, write: if isSuperAdmin();
@@ -82,32 +97,44 @@ service cloud.firestore {
         && incoming().email is string
         && incoming().email.size() > 0 && incoming().email.size() <= 254
         && (
+          incoming().role != 'VENDEDOR' ||
+          (incoming().keys().hasAny(['telefono']) && isValidPhone(incoming().telefono))
+        )
+        && (
           isSuperAdmin()
-            ? incoming().role in ['SUPERADMIN', 'ADMIN', 'OBRERO', 'USUARIO']
+            ? incoming().role in ['SUPERADMIN', 'ADMIN', 'VENDEDOR', 'OBRERO', 'USUARIO']
             : (isOwner(userId) && incoming().role == 'USUARIO')
         );
 
       allow update: if isSignedIn() && isValidId(userId) && (
         (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])) ||
-        isSuperAdmin() ||
-        (isAdmin() && !incoming().diff(existing()).affectedKeys().hasAny(['role']))
+        (
+          isSuperAdmin() &&
+          (
+            incoming().role != 'VENDEDOR' ||
+            (incoming().keys().hasAny(['telefono']) && isValidPhone(incoming().telefono))
+          )
+        ) ||
+        (
+          isAdmin() &&
+          !incoming().diff(existing()).affectedKeys().hasAny(['role']) &&
+          (
+            existing().role != 'VENDEDOR' ||
+            (incoming().keys().hasAny(['telefono']) && isValidPhone(incoming().telefono))
+          )
+        )
       );
       allow delete: if isSignedIn() && isValidId(userId) && isSuperAdmin();
     }
 
     // ==========================================
-    // 4. Inventory Items (ABAC Condicionado)
-    // - SUPERADMIN: CRUD Global
-    // - ADMIN: CRUD Completo
-    // - OBRERO:
-    //    * allow read
-    //    * allow create: ingreso de nueva materia prima con su valor de inversión (unitCostUSD >= 0)
-    //    * allow update: descuento / uso de inventario ('quantity', 'lastUpdatedTimestamp', 'updatedBy')
+    // 4. Inventory Items (ABAC Condicionado — VENDEDOR y USUARIO DENEGADOS)
+    // - SUPERADMIN / ADMIN: CRUD Completo
+    // - OBRERO: lectura, ingreso de materia prima y descuento operativo
     // ==========================================
     match /inventory/{itemId} {
-      allow read: if isSignedIn();
+      allow read: if isAdmin() || isObrero();
 
-      // Create: Admin completo, o bien Obrero registrando nueva materia prima con valor de inversión
       allow create: if isSignedIn() && isValidId(itemId) && (
         isAdmin() ||
         (
@@ -120,7 +147,6 @@ service cloud.firestore {
         )
       );
 
-      // Update: Admin completo, o bien Obrero registrando uso/descuento de inventario
       allow update: if isSignedIn() && (
         isAdmin() ||
         (
@@ -134,12 +160,11 @@ service cloud.firestore {
     }
 
     // ==========================================
-    // 5. Biological Batches (Avícola / Porcino)
+    // 5. Biological Batches (Avícola / Porcino — VENDEDOR DENEGADO)
     // ==========================================
     match /batches/{batchId} {
-      allow read: if isSignedIn();
+      allow read: if isAdmin() || isObrero();
 
-      // Create: Admin o Obrero ingresando nuevo lote biológico con recuento inicial
       allow create: if isSignedIn() && isValidId(batchId) && (
         isAdmin() ||
         (
@@ -155,8 +180,6 @@ service cloud.firestore {
           existing().status != 'FINALIZADO' && (
             isAdmin() ||
             (
-              // Obrero solo actualiza conteos, pesajes y sacos de alimento consumidos
-              // Campos financieros prohibidos para obrero; USUARIO bloqueado
               isObrero() &&
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'currentCount', 'daysInCycle', 'grossWeightKg',
@@ -170,10 +193,10 @@ service cloud.firestore {
     }
 
     // ==========================================
-    // 5.1 Historical Biological Batches (Lotes Históricos - Camadas y Paridas Pasadas)
+    // 5.1 Historical Biological Batches (VENDEDOR DENEGADO)
     // ==========================================
     match /lotes_historicos/{loteId} {
-      allow read: if isSignedIn();
+      allow read: if isAdmin() || isObrero();
       allow create, update: if isAdmin()
         && isValidId(loteId)
         && incoming().especie in ['AVICOLA', 'PORCINO']
@@ -184,7 +207,7 @@ service cloud.firestore {
     }
 
     // ==========================================
-    // 6. Farm Biological Controls (Pesajes, Raciones de Alimento)
+    // 6. Farm Biological Controls (Pesajes, Raciones — VENDEDOR DENEGADO)
     // ==========================================
     match /farm_controls/{controlId} {
       allow read: if isAdmin() || isObrero();
@@ -196,8 +219,7 @@ service cloud.firestore {
     }
 
     // ==========================================
-    // 7. Nodos Financieros & Big Data (AISLADOS DE OBRERO)
-    // OBRERO TIENE DENEGACIÓN ABSOLUTA (read/write = false)
+    // 7. Nodos Financieros & Big Data (AISLADOS DE OBRERO Y VENDEDOR)
     // ==========================================
 
     // 7.1 Ledger de Pagos / Transacciones Bimonetarias
@@ -229,9 +251,30 @@ service cloud.firestore {
     }
 
     // 7.2 Entidades Duales (Clientes / Proveedores) con Perfil Fiscal
+    // VENDEDOR: lectura y actualización DENEGADAS; solo create acotado a nuevo CLIENTE sin saldos
     match /dual_entities/{entityId} {
       allow read: if isAdmin();
-      allow create, update: if isAdmin() && isValidId(entityId)
+      allow create: if isValidId(entityId) && (
+        (
+          isAdmin()
+          && incoming().keys().hasAll(['id', 'name', 'rifCedula', 'roles'])
+          && incoming().name is string && incoming().name.size() > 0
+          && incoming().rifCedula is string && incoming().rifCedula.size() > 0
+          && incoming().roles is list && incoming().roles.size() > 0
+        ) ||
+        (
+          isVendedor()
+          && incoming().keys().hasAll(['id', 'name', 'rifCedula', 'roles', 'balanceUSD', 'balanceVES', 'createdByVendedorUid'])
+          && incoming().id == entityId
+          && incoming().name is string && incoming().name.size() > 0 && incoming().name.size() <= 160
+          && incoming().rifCedula is string && incoming().rifCedula.size() >= 3 && incoming().rifCedula.size() <= 40
+          && incoming().roles is list && incoming().roles.size() == 1 && incoming().roles[0] == 'CLIENTE'
+          && incoming().balanceUSD == 0
+          && incoming().balanceVES == 0
+          && incoming().createdByVendedorUid == request.auth.uid
+        )
+      );
+      allow update: if isAdmin() && isValidId(entityId)
         && incoming().keys().hasAll(['id', 'name', 'rifCedula', 'roles'])
         && incoming().name is string && incoming().name.size() > 0
         && incoming().rifCedula is string && incoming().rifCedula.size() > 0
@@ -283,7 +326,7 @@ service cloud.firestore {
         && incoming().rateUSD_VES is number && incoming().rateUSD_VES > 0;
     }
 
-    // 7.6 Compras y Cuentas por Pagar (CxP)
+    // 7.6 Compras y Cuentas por Pagar (CxP — VENDEDOR DENEGADO)
     match /supplier_terms/{entityId} {
       allow read: if isAdmin();
       allow write: if isAdmin() && isValidId(entityId)
@@ -308,9 +351,9 @@ service cloud.firestore {
       allow delete: if isSuperAdmin();
     }
 
-    // 7.7 Niveles Críticos y Alarmas de Insumos (Lectura permitida a OBRERO para alertas físicas sin montos)
+    // 7.7 Niveles Críticos y Alarmas de Insumos (VENDEDOR DENEGADO)
     match /supply_alert_configs/{itemId} {
-      allow read: if isSignedIn();
+      allow read: if isAdmin() || isObrero();
       allow write: if isAdmin() && isValidId(itemId)
         && incoming().puntoCritico is number && incoming().puntoCritico >= 0
         && incoming().porcentajeAmarillo is number
@@ -318,7 +361,7 @@ service cloud.firestore {
       allow delete: if isSuperAdmin();
     }
 
-    // 7.6 Alertas y Jobs de Reportes
+    // 7.8 Alertas y Jobs de Reportes
     match /notification_queue/{noteId} {
       allow read, create, update: if isAdmin() || isObrero();
       allow delete: if isAdmin();
@@ -330,7 +373,7 @@ service cloud.firestore {
 
     // ==========================================
     // 8. Human Resources (Talento Humano & Nómina)
-    // EXCLUSIVO ADMIN / SUPERADMIN (OBRERO DENEGADO)
+    // EXCLUSIVO ADMIN / SUPERADMIN (OBRERO Y VENDEDOR DENEGADOS)
     // ==========================================
     match /human_resources/{employeeId} {
       allow read, write: if isAdmin() && isValidId(employeeId);
@@ -338,12 +381,6 @@ service cloud.firestore {
 
     // ==========================================
     // 9. System Configuration & Central Branding (ABAC Restrictivo)
-    // Justificación de lectura pública acotada únicamente a system_config/branding:
-    // BrandContext.tsx se monta antes de AuthGuard para renderizar el logotipo oficial
-    // y el favicon en la pantalla de inicio de sesión y en documentos oficiales.
-    // No almacena PII ni credenciales. Cualquier otro documento en system_config
-    // (como branding_backup_*) queda restringido estrictamente a SUPERADMIN.
-    // Escritura restringida estrictamente a SUPERADMIN.
     // ==========================================
     match /system_config/branding {
       allow read: if true;
@@ -388,7 +425,7 @@ service cloud.firestore {
     }
 
     // ==========================================
-    // 11. OCR Smart Reading & Reported Payments (@OCR / @Finanzas — Exclusivo ADMIN / SUPERADMIN)
+    // 11. OCR Smart Reading & Reported Payments (Exclusivo ADMIN / SUPERADMIN)
     // ==========================================
     match /pagos_reportados_ocr/{pagoId} {
       allow read: if isAdmin();
@@ -397,7 +434,7 @@ service cloud.firestore {
       allow delete: if isSuperAdmin();
     }
 
-    // 11.1 Pista de Auditoría Inmutable (Conciliación Atómica OCR y Operaciones Contables)
+    // 11.1 Pista de Auditoría Inmutable
     match /audit_trail/{auditId} {
       allow read: if isAdmin();
       allow create: if isAdmin() && isValidId(auditId);
@@ -405,7 +442,7 @@ service cloud.firestore {
     }
 
     // ==========================================
-    // 12. Gastos Operativos (@Finanzas — Exclusivo ADMIN / SUPERADMIN)
+    // 12. Gastos Operativos (Exclusivo ADMIN / SUPERADMIN)
     // ==========================================
     match /gastos_operativos/{expenseId} {
       allow read: if isAdmin();
@@ -413,6 +450,153 @@ service cloud.firestore {
         && request.resource.data.montoUSD is number && request.resource.data.montoUSD > 0;
       allow delete: if isSuperAdmin();
     }
+
+    // ==========================================
+    // 13. Módulo Ventas y Cobranza (VENDEDOR + ADMIN / SUPERADMIN)
+    // ==========================================
+
+    // 13.1 Directorio básico de clientes (solo identificación sin saldos ni deuda)
+    match /clientes_directorio_basico/{clienteId} {
+      allow read: if isAdmin() || isVendedor();
+      allow create: if (isAdmin() || isVendedor())
+        && isValidId(clienteId)
+        && incoming().keys().hasAll(['id', 'name', 'rifCedula'])
+        && incoming().id == clienteId
+        && incoming().name is string && incoming().name.size() > 0 && incoming().name.size() <= 160
+        && incoming().rifCedula is string && incoming().rifCedula.size() >= 3 && incoming().rifCedula.size() <= 40
+        && !incoming().keys().hasAny(['balanceUSD', 'balanceVES', 'balancePorCobrarUSD', 'balancePorPagarUSD']);
+      allow update: if isAdmin()
+        && isValidId(clienteId)
+        && !incoming().keys().hasAny(['balanceUSD', 'balanceVES', 'balancePorCobrarUSD', 'balancePorPagarUSD']);
+      allow delete: if isSuperAdmin();
+    }
+
+    // 13.2 Ventas Comerciales (VENDEDOR solo ve y crea las suyas; campos núcleo inmutables)
+    match /ventas_comerciales/{ventaId} {
+      allow get, list: if isAdmin() || (isVendedor() && resource.data.vendedorUid == request.auth.uid);
+
+      allow create: if isValidId(ventaId)
+        && (isAdmin() || (isVendedor() && incoming().vendedorUid == request.auth.uid))
+        && incoming().id == ventaId
+        && incoming().keys().hasAll([
+          'id', 'vendedorUid', 'vendedorNombre', 'registradoEn',
+          'clienteId', 'clienteNombre', 'clienteRifCedula', 'condicionCliente',
+          'productoNombre', 'cantidad', 'precioUnitarioUSD', 'montoTotalUSD',
+          'fechaVenta', 'modalidadVenta', 'planPagos',
+          'montoCobradoUSD', 'saldoPendienteUSD', 'estadoCobranza'
+        ])
+        && incoming().vendedorUid is string && incoming().vendedorUid.size() > 0
+        && incoming().vendedorNombre is string && incoming().vendedorNombre.size() > 0 && incoming().vendedorNombre.size() <= 120
+        && incoming().registradoEn is string && incoming().registradoEn.size() > 0
+        && incoming().clienteId is string && incoming().clienteId.size() > 0
+        && incoming().clienteNombre is string && incoming().clienteNombre.size() > 0 && incoming().clienteNombre.size() <= 160
+        && incoming().clienteRifCedula is string && incoming().clienteRifCedula.size() >= 3 && incoming().clienteRifCedula.size() <= 40
+        && incoming().condicionCliente in ['PRIMERA_VEZ', 'RECURRENTE']
+        && incoming().productoNombre is string && incoming().productoNombre.size() > 0 && incoming().productoNombre.size() <= 160
+        && incoming().cantidad is number && incoming().cantidad > 0
+        && incoming().precioUnitarioUSD is number && incoming().precioUnitarioUSD >= 0
+        && incoming().montoTotalUSD is number && incoming().montoTotalUSD > 0
+        && incoming().fechaVenta is string && incoming().fechaVenta.size() >= 10
+        && incoming().modalidadVenta in ['CONTADO', 'CREDITO', 'CUOTAS']
+        && incoming().planPagos is list
+        && incoming().montoCobradoUSD is number && incoming().montoCobradoUSD >= 0
+        && incoming().saldoPendienteUSD is number && incoming().saldoPendienteUSD >= 0
+        && incoming().estadoCobranza in ['PENDIENTE', 'PARCIAL', 'SALDADO', 'ATRASADO'];
+
+      allow update: if isValidId(ventaId) && (
+        isAdmin() ||
+        (
+          isVendedor()
+          && existing().vendedorUid == request.auth.uid
+          && incoming().vendedorUid == existing().vendedorUid
+          && incoming().vendedorNombre == existing().vendedorNombre
+          && incoming().registradoEn == existing().registradoEn
+          && incoming().clienteId == existing().clienteId
+          && incoming().clienteNombre == existing().clienteNombre
+          && incoming().clienteRifCedula == existing().clienteRifCedula
+          && incoming().condicionCliente == existing().condicionCliente
+          && incoming().productoNombre == existing().productoNombre
+          && incoming().cantidad == existing().cantidad
+          && incoming().precioUnitarioUSD == existing().precioUnitarioUSD
+          && incoming().montoTotalUSD == existing().montoTotalUSD
+          && incoming().fechaVenta == existing().fechaVenta
+          && incoming().modalidadVenta == existing().modalidadVenta
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'planPagos', 'montoCobradoUSD', 'saldoPendienteUSD',
+            'estadoCobranza', 'ultimoCobroEn', 'updatedAt', 'syncedAt'
+          ])
+          && incoming().montoCobradoUSD is number && incoming().montoCobradoUSD >= existing().montoCobradoUSD
+          && incoming().saldoPendienteUSD is number && incoming().saldoPendienteUSD >= 0
+          && incoming().estadoCobranza in ['PENDIENTE', 'PARCIAL', 'SALDADO', 'ATRASADO']
+        )
+      );
+
+      allow delete: if isSuperAdmin();
+    }
+
+    // 13.3 Cobros Comerciales (VENDEDOR solo consulta y registra los suyos; inmutables para VENDEDOR)
+    match /cobros_comerciales/{cobroId} {
+      allow get, list: if isAdmin() || (isVendedor() && resource.data.vendedorUid == request.auth.uid);
+
+      allow create: if isValidId(cobroId)
+        && (isAdmin() || (isVendedor() && incoming().vendedorUid == request.auth.uid))
+        && incoming().id == cobroId
+        && incoming().keys().hasAll([
+          'id', 'ventaId', 'vendedorUid', 'vendedorNombre',
+          'clienteId', 'clienteNombre', 'montoCobradoUSD',
+          'fechaCobro', 'horaCobro', 'registradoEn',
+          'metodoPago', 'estadoPuntualidad'
+        ])
+        && incoming().ventaId is string && isValidId(incoming().ventaId)
+        && (
+          exists(/databases/$(database)/documents/ventas_comerciales/$(incoming().ventaId)) ||
+          existsAfter(/databases/$(database)/documents/ventas_comerciales/$(incoming().ventaId))
+        )
+        && incoming().montoCobradoUSD is number && incoming().montoCobradoUSD > 0
+        && incoming().fechaCobro is string && incoming().fechaCobro.size() >= 10
+        && incoming().horaCobro is string && incoming().horaCobro.size() >= 4
+        && incoming().registradoEn is string && incoming().registradoEn.size() > 0
+        && incoming().metodoPago in [
+          'TRANSFERENCIA', 'PAGO_MOVIL', 'EFECTIVO_USD', 'EFECTIVO_VES',
+          'ZELLE', 'BINANCE_USDT', 'INTERNACIONAL', 'OTRO'
+        ]
+        && incoming().estadoPuntualidad in ['COBRADO_AL_DIA', 'ATRASADO'];
+
+      allow update: if isAdmin();
+      allow delete: if isSuperAdmin();
+    }
+
+    // 13.4 Agenda de Cobranza (Visitas y Llamadas planificadas por VENDEDOR)
+    match /agenda_cobranza/{actividadId} {
+      allow get, list: if isAdmin() || (isVendedor() && resource.data.vendedorUid == request.auth.uid);
+
+      allow create: if isValidId(actividadId)
+        && (isAdmin() || (isVendedor() && incoming().vendedorUid == request.auth.uid))
+        && incoming().id == actividadId
+        && incoming().keys().hasAll([
+          'id', 'vendedorUid', 'vendedorNombre',
+          'clienteId', 'clienteNombre', 'tipo',
+          'fechaPlanificada', 'estado', 'registradoEn'
+        ])
+        && incoming().tipo in ['VISITA', 'LLAMADA']
+        && incoming().estado in ['PLANIFICADA', 'REALIZADA', 'REPROGRAMADA', 'NO_LOCALIZADO']
+        && incoming().fechaPlanificada is string && incoming().fechaPlanificada.size() >= 10
+        && incoming().registradoEn is string && incoming().registradoEn.size() > 0;
+
+      allow update: if isValidId(actividadId) && (
+        isAdmin() ||
+        (
+          isVendedor()
+          && existing().vendedorUid == request.auth.uid
+          && incoming().vendedorUid == existing().vendedorUid
+          && incoming().registradoEn == existing().registradoEn
+          && incoming().tipo == existing().tipo
+          && incoming().clienteId == existing().clienteId
+          && incoming().estado in ['PLANIFICADA', 'REALIZADA', 'REPROGRAMADA', 'NO_LOCALIZADO']
+        )
+      );
+
+      allow delete: if isSuperAdmin();
+    }
   }
 }
-
