@@ -3,30 +3,49 @@
  * Proporciona autoridad administrativa Root para Firebase Authentication y Cloud Firestore en el servidor.
  */
 
-import { initializeApp, getApps, getApp, cert } from 'firebase-admin/app';
+import { initializeApp, getApps, getApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { getFirestore, FieldValue } from 'firebase-admin/firestore';
 import fs from 'fs';
 import path from 'path';
 
-let serviceAccount: any = null;
-try {
-  const keyPath = path.resolve(process.cwd(), 'serviceAccountKey.json');
-  if (fs.existsSync(keyPath)) {
-    serviceAccount = JSON.parse(fs.readFileSync(keyPath, 'utf-8'));
+/**
+ * Evita que un valor inválido en GOOGLE_APPLICATION_CREDENTIALS (por ejemplo JSON crudo
+ * pegado como secreto en lugar de una ruta de archivo existente) haga caer el servidor
+ * o filtre el contenido de la variable en una traza de error de google-auth-library.
+ */
+export function sanitizeGoogleApplicationCredentialsEnv(
+  env: NodeJS.ProcessEnv = process.env
+): boolean {
+  const rawGac = env.GOOGLE_APPLICATION_CREDENTIALS?.trim();
+  if (!rawGac) {
+    return false;
   }
-} catch (err) {
-  console.warn('[Firebase Admin] Advertencia al leer serviceAccountKey.json:', err);
+
+  let isValidExistingFile = false;
+  try {
+    isValidExistingFile =
+      !rawGac.startsWith('{') &&
+      fs.existsSync(rawGac) &&
+      fs.statSync(rawGac).isFile();
+  } catch {
+    isValidExistingFile = false;
+  }
+
+  if (!isValidExistingFile) {
+    delete env.GOOGLE_APPLICATION_CREDENTIALS;
+    console.warn(
+      '[Firebase Admin] GOOGLE_APPLICATION_CREDENTIALS no apunta a un archivo válido; usando Application Default Credentials (ADC) del entorno.'
+    );
+    return true;
+  }
+
+  return false;
 }
 
-// Bandera DevSecOps: Determina si el entorno cuenta con credenciales administrativas para llamadas gRPC
-export const hasAdminCredentials = Boolean(
-  serviceAccount ||
-    (process.env.GOOGLE_APPLICATION_CREDENTIALS &&
-      fs.existsSync(process.env.GOOGLE_APPLICATION_CREDENTIALS))
-);
+sanitizeGoogleApplicationCredentialsEnv();
 
-let configJson: any = null;
+let configJson: { projectId?: string; firestoreDatabaseId?: string } | null = null;
 try {
   const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
   if (fs.existsSync(configPath)) {
@@ -35,30 +54,51 @@ try {
 } catch {}
 
 const targetProjectId =
-  serviceAccount?.project_id ||
-  process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID ||
   configJson?.projectId ||
+  process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID ||
   'puro-apure-erp';
+
+// Enruta la cuota de Identity Toolkit / Firebase Admin hacia el proyecto Firebase objetivo (puro-apure-erp)
+// en lugar del proyecto anfitrión del entorno de ejecución.
+if (!process.env.GOOGLE_CLOUD_QUOTA_PROJECT && targetProjectId) {
+  process.env.GOOGLE_CLOUD_QUOTA_PROJECT = targetProjectId;
+}
+
+// Application Default Credentials (ADC) provistas por el runtime sin archivos de clave privada
+export const hasAdminCredentials = true;
+
+export function isPermissionDeniedError(err: unknown): boolean {
+  const e = err as { code?: unknown; message?: unknown; errorInfo?: { code?: string; message?: string } } | null;
+  const code = String(e?.code ?? e?.errorInfo?.code ?? '');
+  const msg = String(e?.message ?? e?.errorInfo?.message ?? err ?? '');
+  return (
+    code === '7' ||
+    code === 'PERMISSION_DENIED' ||
+    code === 'auth/insufficient-permission' ||
+    msg.includes('PERMISSION_DENIED') ||
+    msg.includes('USER_PROJECT_DENIED') ||
+    msg.includes('insufficient permissions') ||
+    msg.includes('Missing or insufficient permissions') ||
+    msg.includes('insufficient-permission') ||
+    msg.includes('Caller does not have required permission') ||
+    msg.includes('serviceUsageConsumer') ||
+    msg.includes('iam-admin/iam') ||
+    msg.includes('identitytoolkit.googleapis.com/overview')
+  );
+}
 
 export const adminApp =
   getApps().length > 0
     ? getApp()
-    : initializeApp(
-        serviceAccount
-          ? {
-              credential: cert(serviceAccount),
-              projectId: targetProjectId,
-            }
-          : {
-              projectId: targetProjectId,
-            }
-      );
+    : initializeApp({
+        projectId: targetProjectId,
+      });
 
 export const adminAuth = getAuth(adminApp);
 
 const targetDbId =
-  process.env.NEXT_PUBLIC_FIREBASE_FIRESTORE_DATABASE_ID ||
-  configJson?.firestoreDatabaseId;
+  configJson?.firestoreDatabaseId ||
+  process.env.NEXT_PUBLIC_FIREBASE_FIRESTORE_DATABASE_ID;
 
 export const adminDb =
   targetDbId && targetDbId !== '(default)'

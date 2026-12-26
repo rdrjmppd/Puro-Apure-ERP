@@ -17,6 +17,71 @@ import {
 import { db } from '../firebase/config';
 import { sanitizeFirestorePayload } from '../utils/sanitizeFirestorePayload';
 
+/**
+ * Compresión RLE determinista libre de corrupción para payloads JSON.
+ * Escapa cada tilde literal '~' como '~~' sin aplicar jamás conteo RLE sobre '~',
+ * evitando que secuencias como '~~', '~~~' o '~4~' se corrompan al descomprimir.
+ */
+export function compressPayloadRle(raw: string): string {
+  let compressed = '';
+  let i = 0;
+  while (i < raw.length) {
+    const ch = raw[i];
+    if (ch === '~') {
+      compressed += '~~';
+      i += 1;
+      continue;
+    }
+
+    let count = 1;
+    while (i + count < raw.length && raw[i + count] === ch && count < 9) {
+      count += 1;
+    }
+
+    if (count > 2) {
+      compressed += `~${count}${ch}`;
+    } else if (count === 2) {
+      compressed += `${ch}${ch}`;
+    } else {
+      compressed += ch;
+    }
+    i += count;
+  }
+  return compressed;
+}
+
+/**
+ * Descompresión RLE simétrica a compressPayloadRle.
+ */
+export function decompressPayloadRle(compressed: string): string {
+  let raw = '';
+  for (let i = 0; i < compressed.length; i++) {
+    if (compressed[i] === '~') {
+      if (i + 1 < compressed.length && compressed[i + 1] === '~') {
+        raw += '~';
+        i += 1;
+        continue;
+      }
+
+      if (i + 2 < compressed.length) {
+        const repeatCount = parseInt(compressed[i + 1], 10);
+        if (!isNaN(repeatCount) && repeatCount > 0 && repeatCount <= 9) {
+          const char = compressed[i + 2];
+          raw += char.repeat(repeatCount);
+          i += 2;
+        } else {
+          raw += compressed[i];
+        }
+      } else {
+        raw += compressed[i];
+      }
+    } else {
+      raw += compressed[i];
+    }
+  }
+  return raw;
+}
+
 export interface QueuedMutation {
   id: string;
   collectionName: string;
@@ -177,66 +242,20 @@ class OfflineSyncEngine {
 
   /**
    * Lightweight LZ/Run-Length compression for JSON payloads
-   * Escapes literal tildes (~~) and validates decompressed chunks to prevent RangeError.
-   * Reduces memory footprint in IndexedDB on low-RAM mobile hardware.
+   * Escapes literal tildes (~ -> ~~) without ever RLE-compressing '~',
+   * ensuring lossless round-trip for ~, ~~, ~~~, and ~4~ sequences.
    */
   private compress(data: unknown): { compressed: string; rawSize: number; compressedSize: number } {
     const raw = JSON.stringify(data);
     const rawSize = this.utf8Encoder.encode(raw).length;
-
-    // Escapar tildes literales antes de comprimir para evitar colisión con el marcador RLE
-    const escapedRaw = raw.replace(/~/g, '~~');
-
-    let compressed = '';
-    let count = 1;
-    for (let i = 0; i < escapedRaw.length; i++) {
-      if (escapedRaw[i] === escapedRaw[i + 1] && count < 9) {
-        count++;
-      } else {
-        if (count > 2) {
-          compressed += `~${count}${escapedRaw[i]}`;
-        } else if (count === 2) {
-          compressed += `${escapedRaw[i]}${escapedRaw[i]}`;
-        } else {
-          compressed += escapedRaw[i];
-        }
-        count = 1;
-      }
-    }
+    const compressed = compressPayloadRle(raw);
     const compressedSize = this.utf8Encoder.encode(compressed).length;
     this.totalSavedBytes += Math.max(0, rawSize - compressedSize);
     return { compressed, rawSize, compressedSize };
   }
 
   private decompress<T = unknown>(compressed: string): T {
-    let raw = '';
-    for (let i = 0; i < compressed.length; i++) {
-      if (compressed[i] === '~') {
-        // Chequeo de escape de tilde literal (~~)
-        if (i + 1 < compressed.length && compressed[i + 1] === '~') {
-          raw += '~';
-          i += 1;
-          continue;
-        }
-
-        // Marcador de repetición: ~{count}{char}
-        if (i + 2 < compressed.length) {
-          const repeatCount = parseInt(compressed[i + 1], 10);
-          if (!isNaN(repeatCount) && repeatCount > 0 && repeatCount <= 9) {
-            const char = compressed[i + 2];
-            raw += char.repeat(repeatCount);
-            i += 2;
-          } else {
-            // Si el dígito es inválido o no numérico, preservar el caracter de forma segura
-            raw += compressed[i];
-          }
-        } else {
-          raw += compressed[i];
-        }
-      } else {
-        raw += compressed[i];
-      }
-    }
+    const raw = decompressPayloadRle(compressed);
     return JSON.parse(raw) as T;
   }
 

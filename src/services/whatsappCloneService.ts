@@ -272,7 +272,10 @@ export class WhatsAppCloneService {
     lastError?: string;
   }> {
     try {
+      const { getAuthHeaders } = await import('../utils/authHeaders');
+      const headers = await getAuthHeaders();
       const res = await fetch(`/api/whatsapp/status?lineaId=${encodeURIComponent(lineaId)}`, {
+        headers,
         cache: 'no-store',
       }).then((r) => r.json());
       return res;
@@ -298,9 +301,11 @@ export class WhatsAppCloneService {
       const endpoint = forceNew
         ? `/api/whatsapp/force-qr?lineaId=${encodeURIComponent(lineaId)}`
         : `/api/whatsapp/qr?lineaId=${encodeURIComponent(lineaId)}`;
+      const { getAuthHeaders } = await import('../utils/authHeaders');
+      const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
       const res = await fetch(endpoint, {
         method: forceNew ? 'POST' : 'GET',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         cache: 'no-store',
       }).then((r) => r.json());
       return res;
@@ -460,7 +465,10 @@ export class WhatsAppCloneService {
    */
   static async getLineContacts(lineaId: string): Promise<Record<string, { id: string; name?: string; phone?: string }>> {
     try {
+      const { getAuthHeaders } = await import('../utils/authHeaders');
+      const headers = await getAuthHeaders();
       const res = await fetch(`/api/whatsapp/contacts?lineaId=${lineaId}`, {
+        headers,
         cache: 'no-store',
       }).then((r) => r.json());
       return res?.contacts || {};
@@ -863,8 +871,10 @@ export class WhatsAppCloneService {
   static async syncOfflineQueue(lineaId?: string): Promise<{ syncedMessages: number; syncedOcr: number }> {
     if (typeof window === 'undefined') return { syncedMessages: 0, syncedOcr: 0 };
     try {
+      const { getAuthHeaders } = await import('../utils/authHeaders');
+      const getHeaders = await getAuthHeaders();
       const url = lineaId ? `/api/whatsapp/offline-queue?lineaId=${encodeURIComponent(lineaId)}` : '/api/whatsapp/offline-queue';
-      const res = await fetch(url);
+      const res = await fetch(url, { headers: getHeaders });
       if (!res.ok) return { syncedMessages: 0, syncedOcr: 0 };
       const data = await res.json();
       if (!data.success) return { syncedMessages: 0, syncedOcr: 0 };
@@ -915,9 +925,10 @@ export class WhatsAppCloneService {
 
       // Confirmar al puente backend para liberar memoria y disco
       if (syncedMsgIds.length > 0 || syncedOcrIds.length > 0) {
+        const postHeaders = await getAuthHeaders({ 'Content-Type': 'application/json' });
         await fetch('/api/whatsapp/offline-queue', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: postHeaders,
           body: JSON.stringify({
             messageIds: syncedMsgIds,
             ocrIds: syncedOcrIds,

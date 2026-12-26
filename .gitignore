@@ -13,3 +13,7 @@ bun.lock
 bun.lockb
 pending_ocr_queue.json
 pending_queue.json
+backups/
+*.zip
+dev-dist/
+

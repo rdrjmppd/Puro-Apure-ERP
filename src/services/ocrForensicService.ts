@@ -802,9 +802,11 @@ export class OcrForensicService {
     let backendData: any = null;
     if (typeof window !== 'undefined') {
       try {
+        const { getAuthHeaders } = await import('../utils/authHeaders');
+        const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
         const resp = await fetch('/api/ocr-analyze', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({ base64Clean, mimeType: mimeType || 'image/jpeg' }),
         });
         if (resp.ok) {

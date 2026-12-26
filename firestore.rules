@@ -32,7 +32,7 @@ service cloud.firestore {
     // Role Resolvers: SUPERADMIN (Root Authority)
     function isSuperAdmin() {
       return isSignedIn() && (
-        request.auth.token.email == 'rdrj.mppd@gmail.com' ||
+        (request.auth.token.email == 'rdrj.mppd@gmail.com' && request.auth.token.email_verified == true) ||
         (request.auth.token.keys().hasAny(['role']) && request.auth.token.role == 'SUPERADMIN') ||
         (request.auth.token.keys().hasAny(['isSuperAdmin']) && request.auth.token.isSuperAdmin == true) ||
         (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
@@ -70,22 +70,29 @@ service cloud.firestore {
     }
 
     // ==========================================
-    // 3. Users Collection (IAM)
+    // 3. Users Collection (IAM - Autenticación Obligatoria)
     // ==========================================
     match /users/{userId} {
-      allow get, list: if isSignedIn() ? (isAdmin() || isOwner(userId)) : true;
-      allow create: if isValidId(userId)
+      allow get: if isSignedIn() && isValidId(userId) && (isAdmin() || isOwner(userId));
+      allow list: if isSignedIn() && isAdmin();
+      allow create: if isSignedIn()
+        && isValidId(userId)
         && incoming().keys().hasAll(['uid', 'email', 'role'])
         && incoming().uid == userId
         && incoming().email is string
-        && incoming().role in ['SUPERADMIN', 'ADMIN', 'OBRERO', 'USUARIO'];
+        && incoming().email.size() > 0 && incoming().email.size() <= 254
+        && (
+          isSuperAdmin()
+            ? incoming().role in ['SUPERADMIN', 'ADMIN', 'OBRERO', 'USUARIO']
+            : (isOwner(userId) && incoming().role == 'USUARIO')
+        );
 
-      allow update: if isSignedIn() ? (
+      allow update: if isSignedIn() && isValidId(userId) && (
         (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])) ||
         isSuperAdmin() ||
         (isAdmin() && !incoming().diff(existing()).affectedKeys().hasAny(['role']))
-      ) : true;
-      allow delete: if isSignedIn() ? isSuperAdmin() : true;
+      );
+      allow delete: if isSignedIn() && isValidId(userId) && isSuperAdmin();
     }
 
     // ==========================================
@@ -149,7 +156,8 @@ service cloud.firestore {
             isAdmin() ||
             (
               // Obrero solo actualiza conteos, pesajes y sacos de alimento consumidos
-              // Campos financieros prohibidos para obrero
+              // Campos financieros prohibidos para obrero; USUARIO bloqueado
+              isObrero() &&
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'currentCount', 'daysInCycle', 'grossWeightKg',
                 'feedSacksConsumed', 'lastUpdatedTimestamp', 'customFields'
@@ -179,11 +187,11 @@ service cloud.firestore {
     // 6. Farm Biological Controls (Pesajes, Raciones de Alimento)
     // ==========================================
     match /farm_controls/{controlId} {
-      allow read: if isSignedIn();
-      allow create: if isSignedIn() && isValidId(controlId)
+      allow read: if isAdmin() || isObrero();
+      allow create: if (isAdmin() || isObrero()) && isValidId(controlId)
         && incoming().species in ['AVICOLA', 'PORCINO']
         && incoming().type in ['PESAJE', 'ALIMENTACION', 'VACUNACION', 'MORTALIDAD_ALERTA'];
-      allow update: if isSignedIn() && (isAdmin() || incoming().diff(existing()).affectedKeys().hasOnly(['observations', 'metricValue']));
+      allow update: if isAdmin() || (isObrero() && incoming().diff(existing()).affectedKeys().hasOnly(['observations', 'metricValue']));
       allow delete: if isAdmin();
     }
 
@@ -312,7 +320,8 @@ service cloud.firestore {
 
     // 7.6 Alertas y Jobs de Reportes
     match /notification_queue/{noteId} {
-      allow read, write: if isSignedIn();
+      allow read, create, update: if isAdmin() || isObrero();
+      allow delete: if isAdmin();
     }
 
     match /report_jobs/{jobId} {
@@ -329,63 +338,78 @@ service cloud.firestore {
 
     // ==========================================
     // 9. System Configuration & Central Branding (ABAC Restrictivo)
-    // Lectura pública para inicialización del App Shell y documentos oficiales.
-    // Escritura restringida estrictamente a SUPERADMIN evaluando Custom Claim y JWT.
-    // (Se eliminó la escritura anónima: el backend escribe con Admin SDK y no depende de esta regla.)
+    // Justificación de lectura pública acotada únicamente a system_config/branding:
+    // BrandContext.tsx se monta antes de AuthGuard para renderizar el logotipo oficial
+    // y el favicon en la pantalla de inicio de sesión y en documentos oficiales.
+    // No almacena PII ni credenciales. Cualquier otro documento en system_config
+    // (como branding_backup_*) queda restringido estrictamente a SUPERADMIN.
+    // Escritura restringida estrictamente a SUPERADMIN.
     // ==========================================
-    match /system_config/{configId} {
+    match /system_config/branding {
       allow read: if true;
       allow write: if isSuperAdmin();
     }
 
+    match /system_config/{configId} {
+      allow read, write: if isSuperAdmin();
+    }
+
     // ==========================================
-    // 10. WhatsApp & CRM Integrations (@CRM)
+    // 10. WhatsApp & CRM Integrations (@CRM — Exclusivo ADMIN / SUPERADMIN)
     // ==========================================
     match /whatsapp_lineas/{lineaId} {
-      allow read: if isSignedIn();
-      allow create, update: if isSignedIn() && isValidId(lineaId);
+      allow read: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(lineaId);
       allow delete: if isSuperAdmin();
     }
 
     match /whatsapp_mensajes/{msgId} {
-      allow read: if isSignedIn();
-      allow create, update: if isSignedIn() && isValidId(msgId);
+      allow read: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(msgId);
       allow delete: if isSuperAdmin();
     }
 
     match /whatsapp_plantillas/{plantillaId} {
-      allow read: if isSignedIn();
-      allow create, update: if isSignedIn() && isValidId(plantillaId);
+      allow read: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(plantillaId);
       allow delete: if isSuperAdmin();
     }
 
     match /whatsapp_sesiones/{sesionId} {
-      allow read, write: if isSignedIn() && isAdmin();
-      allow delete: if isSignedIn() && isAdmin();
+      allow read, write: if isAdmin();
+      allow delete: if isAdmin();
     }
 
     match /whatsapp_auditoria/{auditId} {
-      allow read: if isSignedIn();
-      allow create: if isSignedIn();
+      allow read: if isAdmin();
+      allow create: if isAdmin();
+      allow update: if false;
       allow delete: if isSuperAdmin();
     }
 
     // ==========================================
-    // 11. OCR Smart Reading & Reported Payments (@OCR / @Finanzas)
+    // 11. OCR Smart Reading & Reported Payments (@OCR / @Finanzas — Exclusivo ADMIN / SUPERADMIN)
     // ==========================================
     match /pagos_reportados_ocr/{pagoId} {
-      allow read: if isSignedIn();
-      allow create: if isSignedIn() && isValidId(pagoId);
+      allow read: if isAdmin();
+      allow create: if isAdmin() && isValidId(pagoId);
       allow update: if isAdmin();
       allow delete: if isSuperAdmin();
     }
 
+    // 11.1 Pista de Auditoría Inmutable (Conciliación Atómica OCR y Operaciones Contables)
+    match /audit_trail/{auditId} {
+      allow read: if isAdmin();
+      allow create: if isAdmin() && isValidId(auditId);
+      allow update, delete: if false;
+    }
+
     // ==========================================
-    // 12. Gastos Operativos (@Finanzas)
+    // 12. Gastos Operativos (@Finanzas — Exclusivo ADMIN / SUPERADMIN)
     // ==========================================
     match /gastos_operativos/{expenseId} {
-      allow read: if isSignedIn();
-      allow create, update: if isSignedIn() && isValidId(expenseId)
+      allow read: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(expenseId)
         && request.resource.data.montoUSD is number && request.resource.data.montoUSD > 0;
       allow delete: if isSuperAdmin();
     }

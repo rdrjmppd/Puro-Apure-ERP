@@ -27,6 +27,12 @@ import { GoogleGenAI } from '@google/genai';
 import { adminApp, adminAuth, adminDb, FieldValue, hasAdminCredentials } from './firebaseAdmin';
 import { sanitizeFirestorePayload } from '../src/utils/sanitizeFirestorePayload';
 import { parseBankReceiptText, parseVenezuelanOrInternationalAmount, formatCaracasDate, getCaracasToday, normalizeBankReference } from '../src/utils/bankReceiptParser';
+import { encryptSessionData, decryptSessionData } from './sessionCrypto';
+import {
+  GEMINI_HTTP_OPTIONS,
+  isValidGeminiApiKey,
+  OCR_VISION_CANDIDATE_MODELS,
+} from './geminiConfig';
 
 export interface WhatsAppQrBridgeStatus {
   lineaId: string;
@@ -55,42 +61,7 @@ defaultLines.forEach((id) => {
   });
 });
 
-/**
- * Clave simétrica derivada para cifrado AES-256-GCM de sesiones en Firestore
- */
-const ENCRYPTION_SECRET =
-  process.env.WHATSAPP_SESSION_SECRET || 'puro-apure-erp-baileys-secret-key-2026-ar-group';
-const ENCRYPTION_KEY = crypto.createHash('sha256').update(ENCRYPTION_SECRET).digest();
 
-function encryptSessionData(text: string): { iv: string; tag: string; encrypted: string } {
-  // Compresión gzip para mantener el payload compacto y dentro del límite estricto de 1MB de Firestore
-  const inputBuffer = zlib.gzipSync(Buffer.from(text, 'utf-8'));
-  const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv('aes-256-gcm', ENCRYPTION_KEY, iv);
-  const encryptedBuf = Buffer.concat([cipher.update(inputBuffer), cipher.final()]);
-  const tag = cipher.getAuthTag().toString('hex');
-  return {
-    iv: iv.toString('hex'),
-    tag,
-    encrypted: encryptedBuf.toString('hex'),
-  };
-}
-
-function decryptSessionData(payload: { iv: string; tag: string; encrypted: string }): string {
-  const iv = Buffer.from(payload.iv, 'hex');
-  const tag = Buffer.from(payload.tag, 'hex');
-  const decipher = crypto.createDecipheriv('aes-256-gcm', ENCRYPTION_KEY, iv);
-  decipher.setAuthTag(tag);
-  const decryptedBuf = Buffer.concat([
-    decipher.update(Buffer.from(payload.encrypted, 'hex')),
-    decipher.final(),
-  ]);
-  // Detección automática de compresión gzip (magic bytes 0x1f 0x8b) para compatibilidad total
-  if (decryptedBuf.length >= 2 && decryptedBuf[0] === 0x1f && decryptedBuf[1] === 0x8b) {
-    return zlib.gunzipSync(decryptedBuf).toString('utf-8');
-  }
-  return decryptedBuf.toString('utf-8');
-}
 
 /**
  * Directorio de trabajo local para la sesión activa de Baileys
@@ -1392,22 +1363,9 @@ export async function confirmPairingHandler(
  */
 export async function verifyAuthToken(
   authHeader?: string
-): Promise<{ authorized: boolean; uid?: string; error?: string }> {
-  // Blindaje DevSecOps: Si el entorno opera sin serviceAccountKey (hasAdminCredentials === false),
-  // permitir la operación administrativa para no bloquear endpoints con 401 en local/dev
-  if (!hasAdminCredentials) {
-    return { authorized: true, uid: 'local_dev_operator' };
-  }
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return { authorized: false, error: 'Token de autenticación Bearer requerido' };
-  }
-  const token = authHeader.substring(7).trim();
-  try {
-    const decoded = await adminAuth.verifyIdToken(token);
-    return { authorized: true, uid: decoded.uid };
-  } catch (err: any) {
-    return { authorized: false, error: `Token inválido: ${err.message}` };
-  }
+): Promise<{ authorized: boolean; status?: number; uid?: string; role?: string; error?: string }> {
+  const { verifyRoleAuthorization } = await import('./authMiddleware');
+  return verifyRoleAuthorization(authHeader, ['ADMIN', 'SUPERADMIN']);
 }
 
 
@@ -1539,19 +1497,14 @@ export async function analyzeReceiptOcrHandler(
     };
   }
 
-  const apiKey = (process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY || '').trim();
-  const hasValidApiKey = Boolean(apiKey && apiKey.startsWith('AIzaSy') && apiKey.length >= 35);
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  const hasValidApiKey = isValidGeminiApiKey(apiKey);
 
   // =========================================================================
   // CAPA 1: IA Multimodal Gemini Vision en Backend
   // =========================================================================
   if (hasValidApiKey) {
-    const candidateModels = [
-      'gemini-2.5-flash',
-      'gemini-2.0-flash',
-      'gemini-1.5-flash',
-      'gemini-flash-latest',
-    ];
+    const candidateModels = [...OCR_VISION_CANDIDATE_MODELS];
 
     const prompt = `Actúa como un Perito Forense Documental y Lector OCR para Comprobantes de Pago en Venezuela (Pago Móvil, Transferencia, Zelle, Binance, Criptoactivos, Retención Fiscal).
 Analiza con rigor óptico absoluto la imagen adjunta y extrae en formato estrictamente JSON:
@@ -1583,9 +1536,7 @@ REGLAS OBLIGATORIAS:
       try {
         const ai = new GoogleGenAI({
           apiKey,
-          httpOptions: {
-            headers: { 'User-Agent': 'aistudio-build' },
-          },
+          httpOptions: GEMINI_HTTP_OPTIONS,
         });
 
         const response = await ai.models.generateContent({

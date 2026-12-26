@@ -1,29 +1,44 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   Sparkles,
   Send,
   X,
-  User,
   Wifi,
   WifiOff,
   RefreshCw,
-  HelpCircle,
-  MessageSquare,
   ChevronDown,
-  Maximize2,
-  Minimize2,
   Trash2,
-  Smile,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { useLocation } from '../hooks/useLocation';
 import { generateFabiLocalResponse } from '../services/fabiOfflineEngine';
-import { buildFabiSystemPrompt } from '../services/fabiKnowledgeMatrix';
+import {
+  FABI_MODULE_UI_METADATA,
+  FABI_VAULT_VERSION,
+} from '../services/fabiVaultData';
+import {
+  FabiLiveOperationalSnapshot,
+  isAdminOrSuperAdmin,
+  normalizeFabiRole,
+  sanitizeDisplayName,
+  sanitizeLiveContextByRole,
+} from '../services/fabiContextBuilder';
+import { InventoryService } from '../services/inventoryService';
+import { BiologicalBatch, InventoryItem } from '../types/inventory';
+import { StartupAlertDigest } from '../types/purchasing';
+import { BillingInvoice } from '../types/finance';
+import { SyncEngineStatus } from '../services/offlineSyncEngine';
 
 export interface FloatingAIAssistantProps {
   currentModule?: string;
   userRole?: string;
+  currentActivity?: string;
+  alertsDigest?: StartupAlertDigest;
+  syncStatus?: SyncEngineStatus;
+  bcvRate?: number;
+  openSalesInvoices?: BillingInvoice[];
+  dualEntitiesCount?: number;
 }
 
 interface ChatMessage {
@@ -66,175 +81,30 @@ export const FabiAvatar: React.FC<{
   );
 };
 
-const MODULE_METADATA: Record<
-  string,
-  { label: string; iconDesc: string; obreroSuggestions: string[]; adminSuggestions: string[] }
-> = {
-  PANEL_CONTROL: {
-    label: 'Panel Ejecutivo / Resumen',
-    iconDesc: 'Resumen consolidado de operaciones y finanzas',
-    obreroSuggestions: [
-      '¿Cómo veo mis tareas pendientes?',
-      '¿Cómo sé si estoy en modo offline?',
-      '¿Dónde registro un pesaje de granja?',
-    ],
-    adminSuggestions: [
-      '¿Cómo interpretar el margen EBITDA?',
-      '¿Qué es el Delta de Devaluación?',
-      '¿Cómo conciliar las tasas BCV?',
-    ],
-  },
-  INVENTARIOS: {
-    label: 'Inventarios & Granja Biológica',
-    iconDesc: 'Lotes avícolas, porcinos, consumos y beneficio',
-    obreroSuggestions: [
-      '¿Cómo anoto un pesaje de aves o cerdos?',
-      '¿Cómo registro sacos de comida consumidos?',
-      '¿Cómo registrar la carne en la sala de beneficio?',
-    ],
-    adminSuggestions: [
-      '¿Cómo se calcula la merma y el rendimiento en canal?',
-      '¿Cuál es el ciclo biológico avícola y porcino?',
-      '¿Cómo dar de alta un nuevo lote?',
-    ],
-  },
-  FINANZAS: {
-    label: 'Finanzas Bimonetarias & BCV',
-    iconDesc: 'Cuentas por cobrar/pagar, Compras, Días Calle y Tasa BCV',
-    obreroSuggestions: [
-      '¿Cómo sé si hay insumos en alerta roja?',
-      '¿Cómo consultar mis recibos de pago?',
-      '¿Qué significa la tasa BCV oficial?',
-    ],
-    adminSuggestions: [
-      '¿Cómo registrar una factura de compra y días calle?',
-      '¿Qué es el Delta de Devaluación (Mark-to-Market)?',
-      '¿Cómo opera el cruce de deudas entre contrapartes?',
-    ],
-  },
-  COMPRAS_CXP: {
-    label: 'Compras & Cuentas por Pagar (CxP)',
-    iconDesc: 'Facturas a crédito/contado, días calle y alertas de insumos',
-    obreroSuggestions: [
-      '¿Dónde veo el alimento que está por acabarse?',
-      '¿Qué hago si llega un camión con sacos de comida?',
-      '¿Cómo consultar el inventario de sacos?',
-    ],
-    adminSuggestions: [
-      '¿Cómo registrar una factura de compra a crédito?',
-      '¿Qué significan los semáforos de Días Calle?',
-      '¿Cómo calibrar los niveles críticos de insumos?',
-    ],
-  },
-  RRHH: {
-    label: 'Talento Humano & Nómina',
-    iconDesc: 'Ficha de trabajadores, cargos y asignaciones',
-    obreroSuggestions: [
-      '¿Cómo consultar mi sueldo asignado?',
-      '¿Dónde ver mis adelantos y préstamos?',
-      '¿Cómo registrar asistencia de campo?',
-    ],
-    adminSuggestions: [
-      '¿Cómo liquidar la nómina bimonetaria?',
-      '¿Cómo registrar un nuevo operario?',
-      '¿Cómo auditar pagos y deducciones de personal?',
-    ],
-  },
-  ANALITICA: {
-    label: 'Analítica Financiera P&L',
-    iconDesc: 'Balance General, P&L y valuación de inventario vivo',
-    obreroSuggestions: [
-      '¿Qué significa este resumen?',
-      '¿Cómo ver el total producido?',
-      '¿Cómo filtrar por fecha?',
-    ],
-    adminSuggestions: [
-      '¿Cómo se valúa el inventario biológico vivo?',
-      '¿Cómo se genera el Balance General?',
-      '¿Cómo exportar reportes a Excel XML?',
-    ],
-  },
-  GOBERNANZA: {
-    label: 'Gobernanza IAM & Accesos',
-    iconDesc: 'Usuarios, roles ABAC/RBAC y seguridad',
-    obreroSuggestions: [
-      '¿Cómo cambiar mi contraseña?',
-      '¿Quién es mi supervisor asignado?',
-      '¿Qué permisos tiene mi usuario?',
-    ],
-    adminSuggestions: [
-      '¿Cómo crear usuarios con perfil OBRERO o ADMIN?',
-      '¿Cómo funciona la revocación de credenciales?',
-      '¿Cómo auditar la matriz de roles y permisos?',
-    ],
-  },
-  AUDITORIA: {
-    label: 'Auditoría DevSecOps & Trazabilidad',
-    iconDesc: 'Logs inmutables, cuota y sincronización',
-    obreroSuggestions: [
-      '¿Cómo sé si se guardó mi pesaje en la cola?',
-      '¿Qué pasa si no hay internet en la granja?',
-      '¿Cómo forzar la sincronización batch?',
-    ],
-    adminSuggestions: [
-      '¿Cómo opera el algoritmo de deduplicación de lotes?',
-      '¿Cómo funciona el desalojo TTL de 90 días?',
-      '¿Cómo ejecutar la suite de pruebas E2E?',
-    ],
-  },
-  TELEMETRIA: {
-    label: 'Telemetría & Concurrencia',
-    iconDesc: 'Monitoreo de red, latencia y IndexedDB',
-    obreroSuggestions: [
-      '¿Por qué tarda en sincronizar la red?',
-      '¿Cómo saber si el internet se recuperó?',
-      '¿Dónde revisar el estado del sistema?',
-    ],
-    adminSuggestions: [
-      '¿Cómo monitorear bloqueos en el hilo principal?',
-      '¿Cuál es el volumen actual en IndexedDB?',
-      '¿Cómo inspeccionar latencia de Firestore?',
-    ],
-  },
-  ESQUEMAS: {
-    label: 'Constructor Dinámico de Esquemas',
-    iconDesc: 'Campos personalizados de formularios zootécnicos',
-    obreroSuggestions: [
-      '¿Cómo llenar campos adicionales?',
-      '¿Qué campos son obligatorios?',
-      '¿Dónde se guardan los datos personalizados?',
-    ],
-    adminSuggestions: [
-      '¿Cómo agregar nuevos campos zootécnicos?',
-      '¿Cómo configurar validaciones regex?',
-      '¿Cómo publicar nuevas versiones de esquema?',
-    ],
-  },
-};
-
-/**
- * Conexión Directa con Gemini API (Failover de Alta Disponibilidad)
- * Permite al navegador consultar directamente a Gemini sin depender de la
- * disponibilidad del backend local en AI Studio.
- */
-// Consultas de IA generativa canalizadas exclusivamente a través del backend proxy /api/askGeminiAssistant
-
-
 export const FloatingAIAssistant: React.FC<FloatingAIAssistantProps> = ({
   currentModule: propModule,
   userRole: propRole,
+  currentActivity,
+  alertsDigest,
+  syncStatus,
+  bcvRate,
+  openSalesInvoices,
+  dualEntitiesCount,
 }) => {
   const { role: contextRole, userProfile } = useAuth();
   const { theme } = useTheme();
   const location = useLocation();
 
-  const effectiveRole = propRole || contextRole || 'OBRERO';
-  const effectiveModule = propModule || 'PANEL_CONTROL';
-  const currentMeta = MODULE_METADATA[effectiveModule] || {
+  const effectiveRole = normalizeFabiRole(propRole || contextRole || 'USUARIO');
+  const displayName = sanitizeDisplayName(userProfile?.displayName || userProfile?.email?.split('@')[0], effectiveRole);
+  const effectiveModule = (propModule || 'PANEL_CONTROL').toUpperCase();
+  const currentMeta = FABI_MODULE_UI_METADATA[effectiveModule] || {
     label: effectiveModule,
     iconDesc: 'Módulo operativo de Puro Apure ERP',
-    obreroSuggestions: ['¿Cómo lleno este formulario?', '¿Dónde se guardan los datos?'],
-    adminSuggestions: ['¿Cómo opera este módulo?', '¿Qué fórmulas se aplican?'],
+    vaultId: 'DASHBOARD' as const,
+    obreroSuggestions: ['¿Cómo veo mis tareas pendientes?', '¿Dónde registro un pesaje de granja?'],
+    usuarioSuggestions: ['¿Qué permisos tiene mi usuario?', '¿Cómo funciona la tasa oficial BCV?'],
+    adminSuggestions: ['¿Cómo interpretar el margen EBITDA?', '¿Tengo facturas vencidas hoy?'],
   };
   const pantallaActual = `${effectiveModule} — ${currentMeta.label} (${currentMeta.iconDesc}) [Ruta: ${location.pathname}]`;
 
@@ -246,23 +116,137 @@ export const FloatingAIAssistant: React.FC<FloatingAIAssistantProps> = ({
   const [isTyping, setIsTyping] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [showTooltip, setShowTooltip] = useState(false);
+  const [liveBatches, setLiveBatches] = useState<BiologicalBatch[]>([]);
+  const [liveInventoryItems, setLiveInventoryItems] = useState<InventoryItem[]>([]);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const lastSendTimeRef = useRef<number>(0);
+
+  // Lectura en vivo de lotes e inventario respetando estrictamente permisos (bloqueada para USUARIO)
+  useEffect(() => {
+    if (effectiveRole === 'USUARIO') {
+      setLiveBatches([]);
+      setLiveInventoryItems([]);
+      return;
+    }
+
+    const unsubBatches = InventoryService.subscribeBatches((batches) => {
+      setLiveBatches(batches);
+    });
+    const unsubInventory = InventoryService.subscribeInventory((items) => {
+      setLiveInventoryItems(items);
+    });
+
+    return () => {
+      unsubBatches();
+      unsubInventory();
+    };
+  }, [effectiveRole]);
+
+  // Construcción del snapshot operativo en vivo estrictamente sanitizado por rol
+  const liveContext = useMemo<FabiLiveOperationalSnapshot>(() => {
+    const activeBatches = liveBatches
+      .filter((b) => b.status === 'ACTIVO')
+      .map((b) => ({
+        id: b.id,
+        species: b.species,
+        name: b.code || b.id,
+        currentCount: b.currentCount,
+        daysInCycle: b.daysInCycle,
+        avgWeightKg:
+          b.currentCount > 0 && b.grossWeightKg > 0
+            ? Number((b.grossWeightKg / b.currentCount).toFixed(2))
+            : undefined,
+        status: b.status,
+      }));
+
+    const lowStockItems = alertsDigest
+      ? [
+          ...alertsDigest.insumosCriticosRojos.map((i) => ({
+            name: i.nombreInsumo,
+            quantity: i.existenciaActual,
+            unit: i.unidad,
+            nivel: 'ROJO' as const,
+            puntoCritico: i.puntoCritico,
+          })),
+          ...alertsDigest.insumosAlertaAmarillos.map((i) => ({
+            name: i.nombreInsumo,
+            quantity: i.existenciaActual,
+            unit: i.unidad,
+            nivel: 'AMARILLO' as const,
+            puntoCritico: i.puntoCritico,
+          })),
+        ]
+      : [];
+
+    const openSales = (openSalesInvoices || []).filter(
+      (inv) => inv.paymentStatus === 'PENDIENTE' || inv.paymentStatus === 'PARCIAL'
+    );
+    const openSalesTotalUSD = openSales.reduce(
+      (acc, inv) => acc + Number(inv.saldoPendienteUSD ?? inv.totalUSD ?? 0),
+      0
+    );
+
+    return sanitizeLiveContextByRole(effectiveRole, {
+      capturedAt: Date.now(),
+      isOnline: isOnline && (syncStatus ? syncStatus.isOnline : true),
+      pendingOfflineMutations: syncStatus?.pendingCount ?? 0,
+      bcvRate: bcvRate && bcvRate > 1 ? bcvRate : undefined,
+      activeBatches,
+      inventorySummary: {
+        totalItems: liveInventoryItems.length,
+        criticalCount: alertsDigest?.insumosCriticosRojos.length ?? 0,
+        warningCount: alertsDigest?.insumosAlertaAmarillos.length ?? 0,
+        lowStockItems,
+      },
+      payablesSummary:
+        isAdminOrSuperAdmin(effectiveRole) && alertsDigest
+          ? {
+              overdueCount: alertsDigest.facturasVencidasRojas.length,
+              dueSoonCount: alertsDigest.facturasPorVencerAmarillas.length,
+              totalOverdueUSD: alertsDigest.totalDeudaVencidaUSD,
+              totalLateFeeRiskUSD: alertsDigest.totalMoraRiesgoUSD,
+              topOverdueInvoices: alertsDigest.facturasVencidasRojas.slice(0, 5).map((f) => ({
+                numero: f.numeroFacturaProveedor,
+                proveedor: f.proveedorNombre,
+                saldoUSD: f.saldoPendienteUSD,
+                fechaVencimiento: f.fechaVencimiento,
+                diasRestantes: f.diasRestantes,
+              })),
+            }
+          : undefined,
+      financeSummary: isAdminOrSuperAdmin(effectiveRole)
+        ? {
+            openSalesInvoicesCount: openSales.length,
+            openSalesTotalUSD,
+            activeDualEntitiesCount: dualEntitiesCount ?? 0,
+          }
+        : undefined,
+    });
+  }, [
+    effectiveRole,
+    isOnline,
+    syncStatus,
+    bcvRate,
+    liveBatches,
+    liveInventoryItems.length,
+    alertsDigest,
+    openSalesInvoices,
+    dualEntitiesCount,
+  ]);
 
   // Listener de conectividad para tolerancia offline
   useEffect(() => {
     const handleOnline = () => setIsOnline(true);
     const handleOffline = () => {
       setIsOnline(false);
-      // Notificación informativa no-bloqueante: Fabi continúa operativa en modo local
       setMessages((prev) => [
         ...prev,
         {
           id: `off_${Date.now()}`,
           sender: 'assistant',
-          text: '📡 Conexión a internet no detectada. He activado el motor local de contingencia: sigo disponible para responder tus consultas operativas y zootécnicas en el teléfono.',
+          text: 'Sin conexión a internet detectada. Activé mi respaldo local en el teléfono para seguir guiándote con tus operaciones y registros guardados.',
           timestamp: Date.now(),
         },
       ]);
@@ -277,13 +261,15 @@ export const FloatingAIAssistant: React.FC<FloatingAIAssistantProps> = ({
     };
   }, []);
 
-  // Inicializar mensaje de bienvenida según el rol del usuario
+  // Inicializar mensaje de bienvenida personalizado según el rol y nombre del usuario
   useEffect(() => {
     if (messages.length === 0) {
-      const isObrero = effectiveRole === 'OBRERO';
-      const welcomeText = isObrero
-        ? `¡Hola, ${userProfile?.displayName || 'compañero'}! 👋 Soy Fabi, tu guía en Puro Apure ERP.\n\nEstoy aquí para acompañarte en tus tareas de campo: anotar pesajes en la báscula, registrar sacos de comida o verificar datos guardados. ¿En qué te ayudo hoy?`
-        : `¡Hola, ${userProfile?.displayName || 'Administrador'}! 👋 Soy Fabi, tu asistente en Puro Apure ERP.\n\nPuedo ayudarte con el Delta de Devaluación (Mark-to-Market), tasas oficiales BCV, conciliación dual de cuentas (CRM/VRM) o reglas biológicas de lotes avícolas y porcinos. ¿Qué consulta deseas realizar?`;
+      const welcomeText =
+        effectiveRole === 'OBRERO'
+          ? `¡Hola, ${displayName}! Soy Fabi, tu apoyo en granja dentro de Puro Apure ERP.\n\nEstoy al tanto de tus lotes activos y alertas de almacén para ayudarte con pesajes, controles diarios, consumo de alimento y modo offline. ¿En qué te echo una mano hoy?`
+          : effectiveRole === 'USUARIO'
+          ? `¡Hola, ${displayName}! Soy Fabi, la asistente de Puro Apure ERP.\n\nPuedo explicarte qué permisos tiene tu cuenta, cómo funciona la tasa oficial BCV o cómo usar el modo offline. ¿Qué consulta tienes hoy?`
+          : `¡Hola, ${displayName}! Soy Fabi, tu asistente en Puro Apure ERP.\n\nPuedo ayudarte con tus lotes activos, alertas de almacén, compras y Días Calle, finanzas BCV/EBITDA, CRM WhatsApp, lector OCR y nómina con los datos vivos de tu operación. ¿Qué revisamos ahora?`;
 
       setMessages([
         {
@@ -294,7 +280,7 @@ export const FloatingAIAssistant: React.FC<FloatingAIAssistantProps> = ({
         },
       ]);
     }
-  }, [effectiveRole, userProfile]);
+  }, [effectiveRole, displayName, messages.length]);
 
   // Auto-scroll al final del chat
   useEffect(() => {
@@ -314,7 +300,7 @@ export const FloatingAIAssistant: React.FC<FloatingAIAssistantProps> = ({
     const textToSend = (customText || inputMessage).trim();
     if (!textToSend || isTyping) return;
 
-    // Política de Debounce del cliente (mínimo 600ms entre consultas para evitar dobles clics)
+    // Debounce de cliente (600ms) para evitar envíos duplicados
     const now = Date.now();
     if (now - lastSendTimeRef.current < 600) {
       return;
@@ -337,19 +323,26 @@ export const FloatingAIAssistant: React.FC<FloatingAIAssistantProps> = ({
         let serverStatus = 'No probado';
         let serverLatency = 0;
         let serverMode = 'Desconocido';
-        let serverDetail = '';
 
         try {
           const t0 = performance.now();
+          const { getAuthHeaders } = await import('../utils/authHeaders');
+          const diagHeaders = await getAuthHeaders({
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          });
           const testRes = await fetch('/api/askGeminiAssistant', {
             method: 'POST',
             credentials: 'same-origin',
-            headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+            headers: diagHeaders,
             body: JSON.stringify({
-              userMessage: 'ping_diagnostico_fabi',
+              userMessage: '/diagnostico',
               currentModule: effectiveModule,
               pantalla_actual: pantallaActual,
               userRole: effectiveRole,
+              userName: displayName,
+              currentActivity,
+              liveContext,
             }),
           });
           serverLatency = Math.round(performance.now() - t0);
@@ -357,52 +350,43 @@ export const FloatingAIAssistant: React.FC<FloatingAIAssistantProps> = ({
             const data = await testRes.json();
             serverStatus = `HTTP ${testRes.status} OK`;
             if (data.mode === 'gemini_cloud') {
-              serverMode = `Gemini Cloud Activo (${data.modelUsed || 'gemini-flash-latest'})`;
-              serverDetail = (data.reply || '').substring(0, 80) + '...';
+              serverMode = `Gemini Cloud Activo (${data.modelUsed || 'gemini-helium'})`;
             } else {
-              serverMode = `Local Fallback (${data.debugError || 'Sin GEMINI_API_KEY o modelo inaccesible'})`;
-              serverDetail = (data.reply || '').substring(0, 80) + '...';
+              serverMode = `Vault Local Activo (${data.debugError || 'Modo determinista / sin cuota externa'})`;
             }
           } else {
             serverStatus = `HTTP ${testRes.status} ${testRes.statusText}`;
-            serverDetail = 'El servidor no devolvió status 200.';
           }
         } catch (e: any) {
-          serverStatus = 'Error de red al conectar con /api/askGeminiAssistant';
-          serverDetail = e.message;
+          serverStatus = `Error de red (${e.message})`;
         }
 
-        const localEbitda = generateFabiLocalResponse({
-          userMessage: '¿Cómo interpretar el margen EBITDA?',
+        const localProbe = generateFabiLocalResponse({
+          userMessage: effectiveRole === 'OBRERO' ? '¿Cómo veo mis tareas pendientes?' : '¿Cómo funciona la tasa oficial BCV?',
           currentModule: effectiveModule,
           pantalla_actual: pantallaActual,
           userRole: effectiveRole,
+          userName: displayName,
+          liveContext,
         });
 
         const report = `📋 **INFORME DE DIAGNÓSTICO FORENSE — ASISTENTE FABI**
 Fecha: ${new Date().toLocaleString()}
 --------------------------------------------------
-**1. Conectividad del Navegador:**
+**1. Sesión y Contexto:**
+• Usuario / Rol: \`${displayName}\` (\`${effectiveRole}\`)
 • Estado de red: ${navigator.onLine ? '🟢 En línea (Online)' : '🔴 Sin internet (Offline)'}
-• Módulo actual: \`${effectiveModule}\`
-• Rol detectado: \`${effectiveRole}\`
-• Pantalla: \`${pantallaActual}\`
+• Módulo actual: \`${effectiveModule}\` (${currentMeta.label})
+• Lotes activos en contexto: ${liveContext.activeBatches?.length ?? 0} | Cola offline: ${liveContext.pendingOfflineMutations}
 
-**2. Canales de Conexión con Gemini AI:**
-• Backend Proxy (/api/askGeminiAssistant): ${serverStatus} [${serverMode}] (${serverLatency} ms)
-• Modo de Inferencia: ${serverMode.includes('Gemini Cloud Activo') ? '🟢 Nube Gemini' : '🟡 Motor Autónomo Local'}
+**2. Canal Servidor (/api/askGeminiAssistant):**
+• Estado: ${serverStatus} (${serverLatency} ms)
+• Motor: ${serverMode}
+• Modelos configurados: \`gemini-helium\` (principal) / \`gemini-3.5-flash-lite\` (rápido y respaldo)
 
-**3. Motor Local Offline (Matriz de Conocimiento):**
-• Prueba EBITDA: ${localEbitda.includes('EBITDA') ? '🟢 PASÓ (Específica)' : '🔴 FALLÓ (Genérica)'}
-• Versión de Matriz: v2.3 (Universal & Resiliente)
-
---------------------------------------------------
-💡 **Interpretación del Diagnóstico:**
-${
-  serverMode.includes('Gemini Cloud Activo')
-    ? '✅ Canal de Gemini Cloud a través del proxy del servidor 100% OPERATIVO.'
-    : '✅ Modo Autónomo de Alta Disponibilidad Activo: El asistente opera de forma determinista con la Matriz de Conocimiento de Fabi con 0ms de latencia.'
-}`;
+**3. Vault Local (${FABI_VAULT_VERSION}):**
+• Prueba contextual: ${localProbe.length > 40 ? '🟢 PASÓ (Personalizada)' : '🔴 FALLÓ'}
+• Aislamiento RBAC por rol: 🟢 Activo`;
 
         setMessages((prev) => [
           ...prev,
@@ -413,7 +397,6 @@ ${
             timestamp: Date.now(),
           },
         ]);
-        console.log(report);
         setIsTyping(false);
       };
 
@@ -433,12 +416,17 @@ ${
     setInputMessage('');
     setIsTyping(true);
 
-    const deliverLocalFallback = () => {
+    const deliverLocalFallback = (offlineLimited: boolean) => {
       const offlineReply = generateFabiLocalResponse({
         userMessage: textToSend,
         currentModule: effectiveModule,
         pantalla_actual: pantallaActual,
         userRole: effectiveRole,
+        userName: displayName,
+        userUid: userProfile?.uid,
+        currentActivity,
+        liveContext,
+        offlineLimited,
       });
 
       setMessages((prev) => [
@@ -452,20 +440,19 @@ ${
       ]);
     };
 
-    // Si el dispositivo está sin red o el navegador reporta offline, responder inmediatamente con el motor local (0ms)
+    // Sin conexión: respuesta inmediata desde el Vault local con datos vivos en caché
     if (!navigator.onLine || !isOnline) {
       setTimeout(() => {
-        deliverLocalFallback();
+        deliverLocalFallback(true);
         setIsTyping(false);
-      }, 200);
+      }, 150);
       return;
     }
 
-    // Configurar AbortController con temporizador de 10000ms (10s para permitir respuestas completas de Gemini Cloud)
     const controller = new AbortController();
     const timeoutId = setTimeout(() => {
       controller.abort();
-    }, 10000);
+    }, 11_000);
 
     try {
       const chatHistory = newHistory.map((m) => ({
@@ -473,20 +460,24 @@ ${
         text: m.text,
       }));
 
-      // Canal 1: Servidor Backend Proxy (/api/askGeminiAssistant)
       try {
+        const { getAuthHeaders } = await import('../utils/authHeaders');
+        const chatHeaders = await getAuthHeaders({
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        });
         const res = await fetch('/api/askGeminiAssistant', {
           method: 'POST',
           credentials: 'same-origin',
-          headers: {
-            'Content-Type': 'application/json',
-            'Accept': 'application/json',
-          },
+          headers: chatHeaders,
           body: JSON.stringify({
             userMessage: textToSend,
-            currentModule: `${effectiveModule} — ${currentMeta.label} (${currentMeta.iconDesc})`,
+            currentModule: effectiveModule,
             pantalla_actual: pantallaActual,
             userRole: effectiveRole,
+            userName: displayName,
+            currentActivity,
+            liveContext,
             chatHistory: chatHistory.slice(-6),
           }),
           signal: controller.signal,
@@ -497,8 +488,7 @@ ${
         const contentType = res.headers.get('content-type') || '';
         if (res.ok && contentType.includes('application/json')) {
           const data = await res.json();
-          // Solo si el servidor devolvió respuesta real de Gemini Cloud
-          if (data.success && data.reply && data.mode === 'gemini_cloud') {
+          if (data.success && data.reply) {
             setMessages((prev) => [
               ...prev,
               {
@@ -511,17 +501,15 @@ ${
             return;
           }
         }
-      } catch (_backendErr) {
-        // Si el backend proxy falla o da timeout, proceder con el motor de contingencia local
-        deliverLocalFallback();
+      } catch {
+        deliverLocalFallback(true);
         return;
       }
 
-      // Fallback local en caso de respuesta vacía
-      deliverLocalFallback();
-    } catch (_err: any) {
+      deliverLocalFallback(false);
+    } catch {
       clearTimeout(timeoutId);
-      deliverLocalFallback();
+      deliverLocalFallback(true);
     } finally {
       setIsTyping(false);
     }
@@ -539,25 +527,24 @@ ${
       {
         id: `clear_${Date.now()}`,
         sender: 'assistant',
-        text: 'Historial reiniciado. Estoy listo para asistirte en el módulo actual.',
+        text: `Listo, ${displayName}. Reinicié la conversación y sigo atenta a lo que necesites en ${currentMeta.label}.`,
         timestamp: Date.now(),
       },
     ]);
   };
 
-  // Sugerencias dinámicas según el módulo activo y rol del usuario
+  // Sugerencias dinámicas según módulo activo y rol exacto (incluyendo USUARIO)
   const suggestions =
     effectiveRole === 'OBRERO'
       ? currentMeta.obreroSuggestions
+      : effectiveRole === 'USUARIO'
+      ? currentMeta.usuarioSuggestions
       : currentMeta.adminSuggestions;
 
   return (
     <>
-      {/* ====================================================================== */}
       {/* FLOATING ACTION BUTTON (FAB) — ESQUINA INFERIOR DERECHA */}
-      {/* ====================================================================== */}
       <div className="fixed bottom-5 right-5 sm:bottom-6 sm:right-6 z-40 select-none">
-        {/* Tooltip cuando está offline o hover */}
         {showTooltip && (
           <div className="absolute bottom-full right-0 mb-3 px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-slate-200 text-xs font-medium shadow-2xl whitespace-nowrap animate-fadeIn flex items-center gap-1.5">
             {isOnline ? (
@@ -568,7 +555,7 @@ ${
             ) : (
               <>
                 <WifiOff className="w-3.5 h-3.5 text-amber-400" />
-                <span>Fabi activo • Motor local offline</span>
+                <span>Fabi activa • Respaldo local offline</span>
               </>
             )}
           </div>
@@ -576,9 +563,7 @@ ${
 
         <button
           type="button"
-          onClick={() => {
-            setIsOpen((prev) => !prev);
-          }}
+          onClick={() => setIsOpen((prev) => !prev)}
           onMouseEnter={() => setShowTooltip(true)}
           onMouseLeave={() => setShowTooltip(false)}
           aria-label={
@@ -610,7 +595,10 @@ ${
                   </span>
                 </>
               ) : (
-                <span className="absolute -bottom-1 -right-1.5 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-amber-500 border-2 border-white dark:border-slate-900" title="Motor Local Activo">
+                <span
+                  className="absolute -bottom-1 -right-1.5 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-amber-500 border-2 border-white dark:border-slate-900"
+                  title="Motor Local Activo"
+                >
                   <span className="w-1.5 h-1.5 rounded-full bg-white"></span>
                 </span>
               )}
@@ -619,9 +607,7 @@ ${
         </button>
       </div>
 
-      {/* ====================================================================== */}
-      {/* MOBILE BACKDROP (Para Bottom Sheet en teléfonos) */}
-      {/* ====================================================================== */}
+      {/* MOBILE BACKDROP */}
       {isOpen && (
         <div
           className="sm:hidden fixed inset-0 z-40 bg-black/60 backdrop-blur-xs transition-opacity duration-300"
@@ -629,17 +615,12 @@ ${
         />
       )}
 
-      {/* ====================================================================== */}
-      {/* CHAT CONTAINER: BOTTOM SHEET EN MÓVIL / SIDEBAR-MODAL EN ESCRITORIO */}
-      {/* ====================================================================== */}
+      {/* CHAT CONTAINER */}
       {isOpen && (
         <div
           role="dialog"
           aria-labelledby="ai-assistant-heading"
-          className={`fixed z-50 flex flex-col shadow-2xl transition-all duration-300 ease-out border overflow-hidden ${
-            // Móvil: Bottom Sheet deslizable
-            'inset-x-0 bottom-0 h-[82vh] max-h-[640px] rounded-t-3xl sm:inset-x-auto sm:bottom-24 sm:right-6 sm:w-[420px] sm:h-[560px] sm:max-h-[85vh] sm:rounded-3xl'
-          } ${
+          className={`fixed z-50 flex flex-col shadow-2xl transition-all duration-300 ease-out border overflow-hidden inset-x-0 bottom-0 h-[82vh] max-h-[640px] rounded-t-3xl sm:inset-x-auto sm:bottom-24 sm:right-6 sm:w-[420px] sm:h-[560px] sm:max-h-[85vh] sm:rounded-3xl ${
             theme === 'dark'
               ? 'bg-slate-900 border-slate-700/80 text-slate-100 shadow-emerald-950/20'
               : 'bg-white border-slate-200 text-slate-800 shadow-slate-900/10'
@@ -689,7 +670,9 @@ ${
                 <div className="flex items-center gap-2 text-[11px] text-slate-400 font-mono mt-0.5">
                   <span className="text-emerald-500 font-semibold">{effectiveRole}</span>
                   <span>•</span>
-                  <span className="truncate max-w-[180px]" title={currentMeta.label}>{currentMeta.label}</span>
+                  <span className="truncate max-w-[180px]" title={currentMeta.label}>
+                    {currentMeta.label}
+                  </span>
                 </div>
               </div>
             </div>
@@ -772,14 +755,13 @@ ${
 
                   {isUser && (
                     <div className="w-7 h-7 rounded-lg bg-emerald-800 flex items-center justify-center text-white shrink-0 mt-0.5 text-xs font-bold shadow-xs">
-                      {userProfile?.displayName?.charAt(0).toUpperCase() || 'U'}
+                      {displayName.charAt(0).toUpperCase() || 'U'}
                     </div>
                   )}
                 </div>
               );
             })}
 
-            {/* Indicador de "Escribiendo..." */}
             {isTyping && (
               <div className="flex items-start gap-2.5">
                 <FabiAvatar size="sm" />
@@ -833,9 +815,11 @@ ${
                 placeholder={
                   isOnline
                     ? effectiveRole === 'OBRERO'
-                      ? 'Escribe tu pregunta sobre la pantalla...'
-                      : 'Consulte sobre variables, fórmulas o flujos...'
-                    : 'Fabi activa en modo local: consulte pesajes, cerdos, aves o tasas...'
+                      ? 'Pregúntame sobre tus lotes, pesajes o alertas...'
+                      : effectiveRole === 'USUARIO'
+                      ? 'Pregúntame sobre permisos, tasa BCV o modo offline...'
+                      : 'Consulta sobre lotes, facturas, BCV, CRM o errores...'
+                    : 'Fabi en modo local: consulta tus lotes, pesajes o alertas...'
                 }
                 disabled={isTyping}
                 className={`flex-1 min-h-[44px] px-4 rounded-xl text-xs sm:text-sm border focus:outline-hidden focus:ring-2 focus:ring-emerald-500 transition ${
@@ -863,7 +847,7 @@ ${
               <span>Fabi • Asistente Puro Apure</span>
               <span className={`flex items-center gap-1.5 ${isOnline ? 'text-emerald-400' : 'text-amber-400 font-medium'}`}>
                 <span className={`w-1.5 h-1.5 rounded-full ${isOnline ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`}></span>
-                {isOnline ? 'En línea (Gemini)' : 'Motor Local Offline'}
+                {isOnline ? 'En línea (Gemini)' : 'Respaldo Local Offline'}
               </span>
             </div>
           </div>

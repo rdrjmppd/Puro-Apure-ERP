@@ -15,7 +15,7 @@
  */
 
 import { askGeminiAssistantHandler } from '../server/askGeminiAssistant';
-import { queryFabiKnowledgeMatrix, buildFabiSystemPrompt } from '../src/services/fabiKnowledgeMatrix';
+import { queryFabiKnowledgeMatrix, normalizeQuery } from '../src/services/fabiKnowledgeMatrix';
 
 async function ejecutarDiagnostico() {
   console.log('\n======================================================================');
@@ -27,15 +27,11 @@ async function ejecutarDiagnostico() {
 
   // 1. VERIFICACIÓN DE CLAVE GEMINI_API_KEY
   console.log('\n--- [FASE 1] Verificación de Variables de Entorno ---');
-  const apiKey =
-    process.env.GEMINI_API_KEY ||
-    process.env.VITE_GEMINI_API_KEY ||
-    'AQ.Ab8RN6IbKcoTjWc6NkNPO15jZ4YTyWTkmakH9uvI5jJ8RLLXLQ';
-  if (!process.env.GEMINI_API_KEY && !process.env.VITE_GEMINI_API_KEY) {
-    console.log('ℹ️ GEMINI_API_KEY: Configurada vía código de respaldo (Fallback Directo).');
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  if (!apiKey) {
+    console.log('⚠️ GEMINI_API_KEY: NO CONFIGURADA en variables de entorno del servidor (se usará respaldo local).');
   } else {
-    const masked = apiKey.length > 8 ? `${apiKey.substring(0, 6)}...${apiKey.substring(apiKey.length - 4)}` : '***';
-    console.log(`✅ GEMINI_API_KEY: DETECTADA (${masked})`);
+    console.log('✅ GEMINI_API_KEY: CONFIGURADA en el entorno del servidor.');
   }
 
   // 2. PRUEBA DE RESOLUCIÓN LOCAL DE PREGUNTAS CLAVE
@@ -57,7 +53,7 @@ async function ejecutarDiagnostico() {
   let aciertos = 0;
   for (const item of preguntasPrueba) {
     const resp = queryFabiKnowledgeMatrix(item.q, item.rol, item.modulo, `${item.modulo} — Ruta`);
-    const respLower = resp.toLowerCase();
+    const respNorm = normalizeQuery(resp);
     const esCanonica = resp.includes('La información disponible no me permite');
     const esFallbackGenerico = resp.startsWith('Estoy lista para asistirte en el módulo');
 
@@ -65,7 +61,7 @@ async function ejecutarDiagnostico() {
     if (item.esperado === 'canonica') {
       exito = esCanonica;
     } else {
-      exito = !esFallbackGenerico && (respLower.includes(item.esperado) || respLower.includes(item.modulo.toLowerCase()));
+      exito = !esFallbackGenerico && (respNorm.includes(item.esperado) || respNorm.includes(item.modulo.toLowerCase()));
     }
 
     if (exito) {

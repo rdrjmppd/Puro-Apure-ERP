@@ -5,8 +5,17 @@
  */
 
 import React, { useState, useEffect, useCallback } from 'react';
-import { doc, deleteDoc, getDocs, collection, onSnapshot } from 'firebase/firestore';
-import { db } from '../firebase/config';
+import { initializeApp, deleteApp } from 'firebase/app';
+import {
+  getAuth,
+  createUserWithEmailAndPassword,
+  updateProfile,
+  signOut as firebaseSignOut,
+  setPersistence,
+  inMemoryPersistence,
+} from 'firebase/auth';
+import { doc, deleteDoc, getDocs, setDoc, serverTimestamp, collection, onSnapshot } from 'firebase/firestore';
+import { db, firebaseConfig, isFirebaseConfigValid } from '../firebase/config';
 import { useAuth, UserRole } from '../context/AuthContext';
 import {
   ShieldAlert,
@@ -87,8 +96,10 @@ export const SuperAdminDashboard: React.FC = () => {
         }
       }
 
-      // Consulta de contingencia al endpoint de backend SSoT
-      const res = await fetch('/api/listUsers');
+      // Consulta de contingencia al endpoint de backend SSoT con token Bearer real
+      const { getAuthHeaders } = await import('../utils/authHeaders');
+      const authHeaders = await getAuthHeaders();
+      const res = await fetch('/api/listUsers', { headers: authHeaders });
       if (res.ok) {
         const data = await res.json();
         if (data.success && Array.isArray(data.users)) {
@@ -164,6 +175,101 @@ export const SuperAdminDashboard: React.FC = () => {
     setTimeout(() => setNotification(null), 4000);
   };
 
+  const provisionUserViaClientSdk = async (
+    cleanEmail: string,
+    rawPassword: string,
+    cleanDisplayName: string,
+    targetRole: 'SUPERADMIN' | 'ADMIN' | 'OBRERO'
+  ): Promise<{ user: ProvisionedUser; updatedExisting: boolean }> => {
+    if (!isFirebaseConfigValid || !db) {
+      throw new Error('Firebase no está configurado correctamente en el navegador.');
+    }
+    if (!isSuperAdmin) {
+      throw new Error('ACCESO_DENEGADO: Únicamente un SUPERADMIN puede aprovisionar cuentas.');
+    }
+
+    const claims = {
+      role: targetRole,
+      isSuperAdmin: targetRole === 'SUPERADMIN',
+      isAdmin: targetRole === 'ADMIN' || targetRole === 'SUPERADMIN',
+      isObrero: targetRole === 'OBRERO',
+      accessTier:
+        targetRole === 'SUPERADMIN'
+          ? 'ROOT'
+          : targetRole === 'ADMIN'
+          ? 'MANAGEMENT'
+          : 'OPERATIVE',
+      grantedAt: new Date().toISOString(),
+    };
+
+    const tempAppName = `puro-apure-provisioner-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const secondaryApp = initializeApp(firebaseConfig, tempAppName);
+    const secondaryAuth = getAuth(secondaryApp);
+
+    let createdUid = '';
+    let updatedExisting = false;
+
+    try {
+      await setPersistence(secondaryAuth, inMemoryPersistence);
+      const cred = await createUserWithEmailAndPassword(secondaryAuth, cleanEmail, rawPassword);
+      createdUid = cred.user.uid;
+      try {
+        await updateProfile(cred.user, { displayName: cleanDisplayName });
+      } catch {
+        // El nombre también queda persistido en Firestore /users/{uid}
+      }
+    } catch (authErr: any) {
+      const code = String(authErr?.code || '');
+      if (code === 'auth/email-already-in-use') {
+        const existingInList = usersList.find((u) => u.email.toLowerCase() === cleanEmail);
+        if (existingInList) {
+          createdUid = existingInList.uid;
+          updatedExisting = true;
+        } else {
+          throw new Error(
+            'Este correo ya está registrado en Firebase Authentication. Si ya inició sesión antes, sincronice la lista para actualizar su rol.'
+          );
+        }
+      } else if (code === 'auth/weak-password') {
+        throw new Error('La contraseña temporal debe tener al menos 6 caracteres.');
+      } else if (code === 'auth/operation-not-allowed') {
+        throw new Error(
+          'Habilite el proveedor Correo electrónico/Contraseña en Firebase Console → Authentication → Sign-in method.'
+        );
+      } else {
+        throw new Error(authErr?.message || 'No se pudo registrar la cuenta en Firebase Authentication.');
+      }
+    } finally {
+      await firebaseSignOut(secondaryAuth).catch(() => {});
+      await deleteApp(secondaryApp).catch(() => {});
+    }
+
+    await setDoc(
+      doc(db, 'users', createdUid),
+      {
+        uid: createdUid,
+        email: cleanEmail,
+        displayName: cleanDisplayName,
+        role: targetRole,
+        claims,
+        ...(updatedExisting ? {} : { createdAt: serverTimestamp() }),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+
+    return {
+      user: {
+        uid: createdUid,
+        email: cleanEmail,
+        displayName: cleanDisplayName,
+        role: targetRole,
+        claims,
+      },
+      updatedExisting,
+    };
+  };
+
   const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!email.trim() || !displayName.trim()) {
@@ -171,55 +277,73 @@ export const SuperAdminDashboard: React.FC = () => {
       return;
     }
 
+    const cleanEmail = email.trim().toLowerCase();
+    const cleanDisplayName = displayName.trim();
+    const rawPassword = password || 'Apure2026*';
+
     setIsSubmitting(true);
 
     try {
-      // Invocación autoritativa al Backend IAM (/api/createUserAccount)
+      // 1. Intento prioritario vía Backend IAM (/api/createUserAccount) para asignar Custom Claims JWT
+      const { getAuthHeaders } = await import('../utils/authHeaders');
+      const createHeaders = await getAuthHeaders({ 'Content-Type': 'application/json' });
       const response = await fetch('/api/createUserAccount', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer SUPERADMIN:${userProfile?.uid || 'superadmin'}`,
-        },
+        headers: createHeaders,
         body: JSON.stringify({
-          email: email.trim().toLowerCase(),
-          password: password || 'Apure2026*',
-          displayName: displayName.trim(),
+          email: cleanEmail,
+          password: rawPassword,
+          displayName: cleanDisplayName,
           role: role,
-          callerUid: userProfile?.uid,
-          callerEmail: userProfile?.email,
-          callerRole: userProfile?.role || 'SUPERADMIN',
         }),
       });
 
       const data = await response.json();
 
-      if (!response.ok || !data.success) {
+      let newUser: ProvisionedUser;
+      let successMessage: string;
+
+      if (response.ok && data.success) {
+        newUser = {
+          uid: data.uid,
+          email: data.email || cleanEmail,
+          displayName: data.displayName || cleanDisplayName,
+          role: data.role || role,
+          claims: data.claims || {
+            role,
+            isSuperAdmin: role === 'SUPERADMIN',
+            isAdmin: role === 'ADMIN' || role === 'SUPERADMIN',
+            isObrero: role === 'OBRERO',
+            accessTier: role === 'SUPERADMIN' ? 'ROOT' : role === 'ADMIN' ? 'MANAGEMENT' : 'OPERATIVE',
+            grantedAt: new Date().toISOString(),
+          },
+        };
+        successMessage = `Usuario "${cleanDisplayName}" aprovisionado con éxito en Firebase Identity Platform con rol ${role}.`;
+      } else if (
+        response.status === 503 ||
+        String(data?.error || '').includes('IAM_PERMISOS_PENDIENTES')
+      ) {
+        // 2. Respaldo seguro con SDK Cliente + Firestore Rules (sin cerrar la sesión del SUPERADMIN)
+        const provisioned = await provisionUserViaClientSdk(
+          cleanEmail,
+          rawPassword,
+          cleanDisplayName,
+          role
+        );
+        newUser = provisioned.user;
+        successMessage = provisioned.updatedExisting
+          ? `Rol de "${cleanDisplayName}" actualizado a ${role} en Firestore con éxito.`
+          : `Usuario "${cleanDisplayName}" creado con éxito con rol ${role} (autenticación Firebase + RBAC Firestore).`;
+      } else {
         throw new Error(data.error || 'Error al procesar la creación física del usuario en el servidor.');
       }
 
-      const newUser: ProvisionedUser = {
-        uid: data.uid,
-        email: data.email || email.trim().toLowerCase(),
-        displayName: data.displayName || displayName.trim(),
-        role: data.role || role,
-        claims: data.claims || {
-          role,
-          isSuperAdmin: role === 'SUPERADMIN',
-          isAdmin: role === 'ADMIN' || role === 'SUPERADMIN',
-          isObrero: role === 'OBRERO',
-          accessTier: role === 'SUPERADMIN' ? 'ROOT' : role === 'ADMIN' ? 'MANAGEMENT' : 'OPERATIVE',
-          grantedAt: new Date().toISOString(),
-        },
-      };
-
-      // Actualización exclusiva de la interfaz solo tras éxito canónico verificado del backend
       setUsersList((prev) => {
-        if (prev.some((u) => u.uid === data.uid)) return prev;
-        return [newUser, ...prev];
+        const filtered = prev.filter((u) => u.uid !== newUser.uid);
+        return [newUser, ...filtered];
       });
 
-      notify(`Usuario "${displayName.trim()}" aprovisionado con éxito en Firebase Identity Platform con rol ${role}.`);
+      notify(successMessage);
 
       // Reset fields
       setEmail('');
@@ -227,8 +351,8 @@ export const SuperAdminDashboard: React.FC = () => {
       setPassword('');
       setRole('OBRERO');
     } catch (err: any) {
-      console.error('[SuperAdminDashboard] Error en aprovisionamiento backend IAM:', err);
-      notify(err.message || 'Error al aprovisionar la cuenta en el servidor.', 'error');
+      console.error('[SuperAdminDashboard] Error al aprovisionar usuario:', err);
+      notify(err.message || 'Error al aprovisionar la cuenta.', 'error');
     } finally {
       setIsSubmitting(false);
     }

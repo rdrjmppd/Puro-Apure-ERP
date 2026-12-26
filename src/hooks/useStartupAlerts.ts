@@ -9,7 +9,9 @@ import { InventoryService } from '../services/inventoryService';
 import { PurchasingService } from '../services/purchasingService';
 import {
   buildStartupAlertDigest,
+  canRoleAccessPayableAlerts,
   getTodayLocalDateString,
+  shouldAutoOpenStartupAlertsModal,
 } from '../services/supplyAlertService';
 
 const SNOOZE_STORAGE_KEY = 'puro_apure_startup_alerts_snoozed_until';
@@ -21,21 +23,31 @@ interface UseStartupAlertsOptions {
 }
 
 export function useStartupAlerts({
-  userRole = 'ADMIN',
+  userRole = 'USUARIO',
   autoOpenOnStartup = true,
 }: UseStartupAlertsOptions = {}) {
-  const isObrero = userRole === 'OBRERO';
+  const canViewPayables = canRoleAccessPayableAlerts(userRole);
+  const isObrero = !canViewPayables;
 
   const [items, setItems] = useState<InventoryItem[]>([]);
   const [configsMap, setConfigsMap] = useState<Map<string, SupplyAlertConfig>>(new Map());
   const [invoices, setInvoices] = useState<PurchaseInvoice[]>([]);
+  const [inventorySynced, setInventorySynced] = useState<boolean>(false);
+  const [invoicesSynced, setInvoicesSynced] = useState<boolean>(!canViewPayables);
   const [isModalOpen, setIsModalOpen] = useState<boolean>(false);
   const [hasEvaluatedInitial, setHasEvaluatedInitial] = useState<boolean>(false);
 
-  // 1. Subscribe to inventory
+  // 1. Subscribe to inventory & (only for ADMIN/SUPERADMIN) purchase invoices
   useEffect(() => {
+    setInventorySynced(false);
+    setInvoicesSynced(!canViewPayables);
+    if (!canViewPayables) {
+      setInvoices([]);
+    }
+
     const unsubInv = InventoryService.subscribeInventory((invList) => {
       setItems(invList);
+      setInventorySynced(true);
     });
 
     const unsubConfigs = PurchasingService.subscribeSupplyAlertConfigs((cfgList) => {
@@ -44,11 +56,12 @@ export function useStartupAlerts({
       setConfigsMap(map);
     });
 
-    // If user is OBRERO, do NOT subscribe to invoices (privacy & security H4 / Rule D1)
+    // Solo ADMIN y SUPERADMIN se suscriben a purchase_invoices (OBRERO y USUARIO bloqueados)
     let unsubInvoices = () => {};
-    if (!isObrero) {
+    if (canViewPayables) {
       unsubInvoices = PurchasingService.subscribePurchaseInvoices((invList) => {
         setInvoices(invList);
+        setInvoicesSynced(true);
       });
     }
 
@@ -57,78 +70,90 @@ export function useStartupAlerts({
       unsubConfigs();
       unsubInvoices();
     };
-  }, [isObrero]);
+  }, [canViewPayables]);
 
   // 2. Build live digest
   const digest: StartupAlertDigest = useMemo(() => {
     const todayStr = getTodayLocalDateString();
-    // Rule D1: For OBRERO, facturasAbiertas is always empty
-    const openInvoices = isObrero ? [] : invoices;
+    const openInvoices = canViewPayables ? invoices : [];
     return buildStartupAlertDigest(items, configsMap, openInvoices, todayStr);
-  }, [items, configsMap, invoices, isObrero]);
+  }, [items, configsMap, invoices, canViewPayables]);
 
   // Total alert count according to role permissions
   const totalAlertCount = useMemo(() => {
     const insumoCount = digest.insumosCriticosRojos.length + digest.insumosAlertaAmarillos.length;
-    if (isObrero) return insumoCount;
+    if (!canViewPayables) return insumoCount;
     return (
       insumoCount +
       digest.facturasVencidasRojas.length +
       digest.facturasPorVencerAmarillas.length
     );
-  }, [digest, isObrero]);
+  }, [digest, canViewPayables]);
 
   const hasCriticalAlert = useMemo(() => {
     if (digest.insumosCriticosRojos.length > 0) return true;
-    if (!isObrero && digest.facturasVencidasRojas.length > 0) return true;
+    if (canViewPayables && digest.facturasVencidasRojas.length > 0) return true;
     return false;
-  }, [digest, isObrero]);
+  }, [digest, canViewPayables]);
 
   // 3. Auto-open logic on app launch (once per session, respecting 24h snooze)
+  // No bloquea cuando items.length === 0: evalúa en cuanto se completa la sincronización inicial.
   useEffect(() => {
-    if (!autoOpenOnStartup || hasEvaluatedInitial) return;
-    if (items.length === 0) return; // Wait for initial inventory sync
+    const initialSyncSettled = inventorySynced && (!canViewPayables || invoicesSynced);
+    if (!autoOpenOnStartup || hasEvaluatedInitial || !initialSyncSettled) return;
 
     const todayStr = getTodayLocalDateString();
     const sessionKey = `${SESSION_SEEN_KEY_PREFIX}${todayStr}`;
 
-    // Check if snoozed in localStorage (24h)
+    let isSnoozed = false;
     try {
       const snoozedUntilStr = localStorage.getItem(SNOOZE_STORAGE_KEY);
       if (snoozedUntilStr) {
         const snoozedUntil = Number(snoozedUntilStr);
         if (!isNaN(snoozedUntil) && Date.now() < snoozedUntil) {
-          setHasEvaluatedInitial(true);
-          return;
+          isSnoozed = true;
         }
       }
     } catch (e) {
       console.warn('Could not read snooze localStorage:', e);
     }
 
-    // Check if already seen in current browser session
+    let alreadySeenToday = false;
     try {
-      const alreadySeen = sessionStorage.getItem(sessionKey);
-      if (alreadySeen) {
-        setHasEvaluatedInitial(true);
-        return;
-      }
+      alreadySeenToday = Boolean(sessionStorage.getItem(sessionKey));
     } catch (e) {
       console.warn('Could not read sessionStorage:', e);
     }
 
-    // If there are any alerts (critical or moderate), trigger popup
-    if (totalAlertCount > 0) {
+    const decision = shouldAutoOpenStartupAlertsModal({
+      autoOpenOnStartup,
+      hasEvaluatedInitial,
+      initialSyncSettled,
+      totalAlertCount,
+      isSnoozed,
+      alreadySeenToday,
+    });
+
+    if (decision.shouldOpen) {
       setIsModalOpen(true);
       try {
         sessionStorage.setItem(sessionKey, 'true');
-      } catch (e) {
+      } catch {
         // ignore
       }
     }
 
-    setHasEvaluatedInitial(true);
-  }, [autoOpenOnStartup, hasEvaluatedInitial, items.length, totalAlertCount]);
+    if (decision.markEvaluated) {
+      setHasEvaluatedInitial(true);
+    }
+  }, [
+    autoOpenOnStartup,
+    hasEvaluatedInitial,
+    inventorySynced,
+    invoicesSynced,
+    canViewPayables,
+    totalAlertCount,
+  ]);
 
   const closeModal = useCallback(() => {
     setIsModalOpen(false);

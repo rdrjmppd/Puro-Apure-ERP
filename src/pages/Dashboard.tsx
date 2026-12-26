@@ -126,10 +126,18 @@ export const Dashboard: React.FC = () => {
     }
   }, [role, isSuperAdmin, activeModule]);
 
-  // Cargar entidades duales e invoices para el enriquecimiento y cruce directo en CRM / WhatsApp
+  // Cargar entidades duales e invoices solo para ADMIN/SUPERADMIN; tasa BCV pública para todos
   useEffect(() => {
-    const unsubE = FinanceService.subscribeDualEntities(setCrmEntities);
-    const unsubI = FinanceService.subscribeInvoices(setCrmInvoices);
+    const canReadFinance = role === 'ADMIN' || role === 'SUPERADMIN';
+    let unsubE = () => {};
+    let unsubI = () => {};
+    if (canReadFinance) {
+      unsubE = FinanceService.subscribeDualEntities(setCrmEntities);
+      unsubI = FinanceService.subscribeInvoices(setCrmInvoices);
+    } else {
+      setCrmEntities([]);
+      setCrmInvoices([]);
+    }
     const unsubR = FinanceService.subscribeLatestRate((r) => {
       if (r > 0) setCrmBcvRate(r);
     });
@@ -138,7 +146,7 @@ export const Dashboard: React.FC = () => {
       unsubI();
       unsubR();
     };
-  }, []);
+  }, [role]);
 
   useEffect(() => {
     const unsubscribe = offlineSyncEngine.subscribe((status) => {
@@ -999,10 +1007,22 @@ export const Dashboard: React.FC = () => {
         onNavigateToPurchasing={() => setActiveModule('FINANZAS')}
       />
 
-      {/* Asistente de IA Flotante Mobile-First Context-Aware */}
+      {/* Asistente de IA Flotante Mobile-First Context-Aware con datos en vivo filtrados por rol */}
       <FloatingAIAssistant
-        currentModule={activeModule}
+        currentModule={crmOcrModalOpen ? 'OCR' : activeModule}
         userRole={role}
+        currentActivity={
+          crmOcrModalOpen
+            ? 'Analizando un comprobante de pago en el lector OCR'
+            : isAlertsModalOpen
+            ? 'Revisando el resumen de alertas prioritarias'
+            : undefined
+        }
+        alertsDigest={digest}
+        syncStatus={syncStatus}
+        bcvRate={crmBcvRate}
+        openSalesInvoices={role === 'ADMIN' || role === 'SUPERADMIN' ? crmInvoices : undefined}
+        dualEntitiesCount={role === 'ADMIN' || role === 'SUPERADMIN' ? crmEntities.length : undefined}
       />
 
       {/* Modal de Lectura Forense OCR invocado directamente desde WhatsApp Web */}

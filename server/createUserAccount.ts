@@ -4,8 +4,8 @@
  * y persistencia física canónica directa en Firestore Backend.
  */
 
-import admin, { hasAdminCredentials } from './firebaseAdmin';
-import firebaseAppletConfig from '../firebase-applet-config.json';
+import admin, { isPermissionDeniedError } from './firebaseAdmin';
+import { verifyRoleAuthorization } from './authMiddleware';
 
 export interface CreateUserRequest {
   email: string;
@@ -28,6 +28,7 @@ export interface CustomClaimsPayload {
 
 export interface CreateUserResponse {
   success: boolean;
+  status?: number;
   uid?: string;
   email?: string;
   displayName?: string;
@@ -40,25 +41,15 @@ export async function createUserAccountHandler(
   reqBody: CreateUserRequest,
   authHeader?: string
 ): Promise<CreateUserResponse> {
-  const { email, password, displayName, role, callerRole, callerEmail } = reqBody;
+  const { email, password, displayName, role } = reqBody;
 
-  if (!hasAdminCredentials) {
+  // 1. Verificación criptográfica estricta: Solo SUPERADMIN con token válido
+  const authCheck = await verifyRoleAuthorization(authHeader, ['SUPERADMIN']);
+  if (!authCheck.authorized) {
     return {
       success: false,
-      error: 'CREDENTIALS_UNAVAILABLE: Operación administrativa no disponible en este entorno sin serviceAccountKey.',
-    };
-  }
-
-  // 1. Verificación de Autoridad: Solo el SUPERADMIN puede crear usuarios
-  const isAuthorized =
-    callerRole === 'SUPERADMIN' ||
-    (callerEmail && callerEmail.toLowerCase() === 'rdrj.mppd@gmail.com') ||
-    (authHeader && authHeader.includes('SUPERADMIN'));
-
-  if (!isAuthorized) {
-    return {
-      success: false,
-      error: 'ACCESO_DENEGADO: Únicamente un token portador del claim SUPERADMIN tiene autoridad para ejecutar esta petición.',
+      status: authCheck.status,
+      error: authCheck.error || 'ACCESO_DENEGADO: Únicamente un SUPERADMIN autenticado puede crear usuarios.',
     };
   }
 
@@ -66,7 +57,16 @@ export async function createUserAccountHandler(
   if (!email || !email.includes('@')) {
     return {
       success: false,
+      status: 400,
       error: 'Dirección de correo electrónico inválida.',
+    };
+  }
+
+  if (!displayName || !displayName.trim()) {
+    return {
+      success: false,
+      status: 400,
+      error: 'El nombre completo del usuario es obligatorio.',
     };
   }
 
@@ -74,6 +74,7 @@ export async function createUserAccountHandler(
   if (!validRoles.includes(role as any)) {
     return {
       success: false,
+      status: 400,
       error: `Rol inválido: ${role}. Los roles permitidos son: SUPERADMIN, ADMIN, OBRERO.`,
     };
   }
@@ -82,7 +83,7 @@ export async function createUserAccountHandler(
   const cleanDisplayName = displayName.trim();
   const rawPassword = password || 'Apure2026*';
 
-  // Paso Crítico 1: Creación física del usuario en Firebase Authentication (Admin SDK)
+  // Paso Crítico 1: Creación física del usuario en Firebase Authentication (Admin SDK vía ADC)
   let userRecord: { uid: string };
   try {
     userRecord = await admin.auth().createUser({
@@ -91,15 +92,40 @@ export async function createUserAccountHandler(
       displayName: cleanDisplayName,
     });
   } catch (authError: any) {
-    if (authError.code === 'auth/email-already-in-use') {
-      // Si ya existe en Firebase Auth, recuperamos el usuario y sincronizamos credenciales y perfil
-      const existingUser = await admin.auth().getUserByEmail(cleanEmail);
-      userRecord = await admin.auth().updateUser(existingUser.uid, {
-        password: rawPassword,
-        displayName: cleanDisplayName,
-      });
+    if (authError?.code === 'auth/email-already-in-use') {
+      try {
+        // Si ya existe en Firebase Auth, recuperamos el usuario y sincronizamos credenciales y perfil
+        const existingUser = await admin.auth().getUserByEmail(cleanEmail);
+        userRecord = await admin.auth().updateUser(existingUser.uid, {
+          password: rawPassword,
+          displayName: cleanDisplayName,
+        });
+      } catch (updateErr: any) {
+        if (isPermissionDeniedError(updateErr)) {
+          return {
+            success: false,
+            status: 503,
+            error: 'IAM_PERMISOS_PENDIENTES: La cuenta de servicio del servidor requiere los roles roles/firebaseauth.admin y roles/serviceusage.serviceUsageConsumer en Google Cloud IAM del proyecto puro-apure-erp.',
+          };
+        }
+        return {
+          success: false,
+          status: 500,
+          error: 'Fallo en Identity Platform: ' + (updateErr?.message || 'Error actualizando usuario existente.'),
+        };
+      }
+    } else if (isPermissionDeniedError(authError)) {
+      return {
+        success: false,
+        status: 503,
+        error: 'IAM_PERMISOS_PENDIENTES: La cuenta de servicio del servidor requiere los roles roles/firebaseauth.admin y roles/serviceusage.serviceUsageConsumer en Google Cloud IAM del proyecto puro-apure-erp.',
+      };
     } else {
-      throw new Error('Fallo en Identity Platform: ' + authError.message);
+      return {
+        success: false,
+        status: 500,
+        error: 'Fallo en Identity Platform: ' + (authError?.message || 'Error creando cuenta.'),
+      };
     }
   }
 
@@ -151,9 +177,6 @@ export async function createUserAccountHandler(
 }
 
 export async function listUsersHandler(): Promise<{ success: boolean; users: any[]; error?: string }> {
-  if (!hasAdminCredentials) {
-    return { success: true, users: [] };
-  }
   try {
     // SSoT Primario: Cuentas reales creadas físicamente en Firebase Authentication
     const authResult = await admin.auth().listUsers(100);
@@ -199,6 +222,13 @@ export async function listUsersHandler(): Promise<{ success: boolean; users: any
 
     return { success: true, users: Array.from(authUsersMap.values()) };
   } catch (err: any) {
-    return { success: false, users: [], error: err.message };
+    if (isPermissionDeniedError(err)) {
+      return {
+        success: false,
+        users: [],
+        error: 'IAM_PERMISOS_PENDIENTES: La cuenta de servicio del servidor requiere los roles roles/firebaseauth.admin y roles/serviceusage.serviceUsageConsumer en Google Cloud IAM del proyecto puro-apure-erp.',
+      };
+    }
+    return { success: false, users: [], error: err?.message || 'Error listando usuarios.' };
   }
 }

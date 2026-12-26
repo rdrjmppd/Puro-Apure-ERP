@@ -8,7 +8,7 @@
  *  - El servidor NO escribe archivos en disco (src/, public/, dist/) en tiempo de ejecución.
  *  - Cada escritura incrementa `version` para invalidar cachés de cliente de forma determinista.
  */
-import admin, { hasAdminCredentials } from './firebaseAdmin';
+import admin, { isPermissionDeniedError } from './firebaseAdmin';
 
 export const OFFICIAL_LOGO_PATH = '/puro_apure_logo.png';
 const ROOT_SUPERADMIN_EMAIL = 'rdrj.mppd@gmail.com';
@@ -50,9 +50,6 @@ export function isAllowedLogoUrl(url: unknown): url is string {
 async function verifySuperAdmin(
   authHeader?: string
 ): Promise<{ ok: true; uid: string; email: string } | { ok: false; status: number; error: string }> {
-  if (!hasAdminCredentials) {
-    return { ok: false, status: 503, error: 'CREDENTIALS_UNAVAILABLE: Operación administrativa no disponible en este entorno.' };
-  }
   const match = /^Bearer\s+(.+)$/i.exec(authHeader || '');
   if (!match) {
     return { ok: false, status: 401, error: 'AUTENTICACION_REQUERIDA: Inicie sesión como Superadministrador.' };
@@ -67,7 +64,9 @@ async function verifySuperAdmin(
 
   const email = String(decoded.email || '').toLowerCase();
   let isSuper =
-    email === ROOT_SUPERADMIN_EMAIL || decoded.role === 'SUPERADMIN' || decoded.isSuperAdmin === true;
+    (email === ROOT_SUPERADMIN_EMAIL && decoded.email_verified === true) ||
+    decoded.role === 'SUPERADMIN' ||
+    decoded.isSuperAdmin === true;
 
   if (!isSuper) {
     try {
@@ -133,6 +132,13 @@ export async function uploadLogoHandler(
     console.log(`[UploadLogo] Logotipo actualizado por ${authResult.email} (v${version}).`);
     return { success: true, status: 200, message: 'Logotipo actualizado en Cloud Firestore.', logoUrl: logoDataUrl, version };
   } catch (err: any) {
+    if (isPermissionDeniedError(err)) {
+      return {
+        success: false,
+        status: 503,
+        error: 'IAM_PERMISOS_PENDIENTES: La cuenta de servicio del servidor requiere el rol roles/datastore.user en Google Cloud IAM.',
+      };
+    }
     console.error('[UploadLogo] Error al persistir el logotipo:', err);
     return { success: false, status: 500, error: err?.message || 'Error al persistir el logotipo en el backend.' };
   }
@@ -152,6 +158,13 @@ export async function resetLogoHandler(authHeader?: string): Promise<BrandingMut
     await writeOfficialBranding('superadmin-reset', version, authResult.uid, authResult.email);
     return { success: true, status: 200, message: 'Logotipo oficial restaurado.', logoUrl: OFFICIAL_LOGO_PATH, version };
   } catch (err: any) {
+    if (isPermissionDeniedError(err)) {
+      return {
+        success: false,
+        status: 503,
+        error: 'IAM_PERMISOS_PENDIENTES: La cuenta de servicio del servidor requiere el rol roles/datastore.user en Google Cloud IAM.',
+      };
+    }
     console.error('[ResetLogo] Error al restaurar el logotipo oficial:', err);
     return { success: false, status: 500, error: err?.message || 'Error al restaurar el logotipo oficial.' };
   }
@@ -167,9 +180,6 @@ export async function getBrandingHandler(): Promise<{
   version: number;
   systemName?: string;
 }> {
-  if (!hasAdminCredentials) {
-    return { success: true, logoUrl: OFFICIAL_LOGO_PATH, isCustom: false, version: 0, systemName: 'Puro Apure ERP' };
-  }
   try {
     const snap = await admin.firestore().collection('system_config').doc('branding').get();
     const data = snap.exists ? snap.data() : undefined;
@@ -215,11 +225,6 @@ async function writeOfficialBranding(source: string, version: number, uid = 'sys
  * - Documento ya migrado (schema vigente y URL válida) → no se toca (respeta logos personalizados legítimos).
  */
 export async function ensureBrandingIntegrity(): Promise<void> {
-  if (!hasAdminCredentials) {
-    // Sin credenciales administrativas en el servidor local.
-    // La integridad del branding es gestionada por el cliente Web SDK autenticado con reglas de seguridad.
-    return;
-  }
   try {
     const db = admin.firestore();
     const docRef = db.collection('system_config').doc('branding');

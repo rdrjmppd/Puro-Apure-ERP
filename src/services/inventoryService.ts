@@ -221,8 +221,8 @@ export function calculateAvianBatch(input: AvianCalculationInput): {
   // Sin deducciones de merma en avícola
   const shrinkageDeductionKg = 0;
   const netWeightKg = input.grossWeightKg;
-  // Facturación dinámica a peso_vivo * unitPriceUSDPerKg
-  const billableAmountUSD = Number((netWeightKg * unitPriceUSDPerKg).toFixed(2));
+  // Facturación dinámica a peso_vivo * unitPriceUSDPerKg (redondeo exacto a centavos)
+  const billableAmountUSD = centsRound(netWeightKg * unitPriceUSDPerKg);
 
   return {
     isValid: true,
@@ -345,13 +345,13 @@ export function calculatePorcineBatch(input: PorcineCalculationInput): {
 
   // Costo de alimentación: sacos dinámicos * precio dinámico por saco
   const feedSacks = input.feedSacksConsumed !== undefined ? input.feedSacksConsumed : 4;
-  const feedCostUSD = Number((feedSacks * precioSaco).toFixed(2));
+  const feedCostUSD = centsRound(feedSacks * precioSaco);
 
   // Cálculo de peso neto con merma
-  const netWeightKg = Number((input.grossWeightKg - effectiveMerma).toFixed(2));
+  const netWeightKg = centsRound(input.grossWeightKg - effectiveMerma);
 
-  // Facturación dinámica a peso_neto * unitPriceUSDPerKg
-  const billableAmountUSD = Number((netWeightKg * unitPriceUSDPerKg).toFixed(2));
+  // Facturación dinámica a peso_neto * unitPriceUSDPerKg (redondeo exacto a centavos)
+  const billableAmountUSD = centsRound(netWeightKg * unitPriceUSDPerKg);
 
   return {
     isValid: true,

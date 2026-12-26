@@ -62,7 +62,7 @@ assert(phoneFromLid === '10987654321', 'Limpia sufijo @lid de Baileys v7');
 
 // 3. PRUEBA DE CIFRADO AES-256-GCM (OPCIÓN A: SESIÓN EN FIRESTORE)
 console.log('\n▶ [Prueba 3] Cifrado y Descifrado AES-256-GCM para Resguardo de Sesión:');
-const secret = 'puro-apure-erp-baileys-secret-key-2026-ar-group';
+const secret = crypto.randomBytes(32).toString('hex');
 const key = crypto.createHash('sha256').update(secret).digest();
 
 const mockSessionFiles = {

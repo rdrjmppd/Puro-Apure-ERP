@@ -346,3 +346,42 @@ export function buildStartupAlertDigest(
     tieneAlertasModeradas: insumosAlertaAmarillos.length > 0 || facturasPorVencerAmarillas.length > 0,
   };
 }
+
+/**
+ * Determina si un rol tiene permiso para suscribirse y visualizar alertas de
+ * Cuentas por Pagar (purchase_invoices).
+ * Solo ADMIN y SUPERADMIN están autorizados; OBRERO y USUARIO quedan bloqueados.
+ */
+export function canRoleAccessPayableAlerts(userRole?: string): boolean {
+  const normalized = String(userRole || '').toUpperCase().trim();
+  return normalized === 'ADMIN' || normalized === 'SUPERADMIN';
+}
+
+export interface StartupAlertAutoOpenInput {
+  autoOpenOnStartup: boolean;
+  hasEvaluatedInitial: boolean;
+  initialSyncSettled: boolean;
+  totalAlertCount: number;
+  isSnoozed: boolean;
+  alreadySeenToday: boolean;
+}
+
+/**
+ * Evalúa si el modal de alertas de arranque debe abrirse automáticamente.
+ * Permite disparar alertas de facturas vencidas aunque el inventario esté vacío (items.length === 0)
+ * una vez que las suscripciones iniciales hayan emitido su primer snapshot.
+ */
+export function shouldAutoOpenStartupAlertsModal(
+  input: StartupAlertAutoOpenInput
+): { shouldOpen: boolean; markEvaluated: boolean } {
+  if (!input.autoOpenOnStartup || input.hasEvaluatedInitial || !input.initialSyncSettled) {
+    return { shouldOpen: false, markEvaluated: false };
+  }
+  if (input.isSnoozed || input.alreadySeenToday) {
+    return { shouldOpen: false, markEvaluated: true };
+  }
+  return {
+    shouldOpen: input.totalAlertCount > 0,
+    markEvaluated: true,
+  };
+}
