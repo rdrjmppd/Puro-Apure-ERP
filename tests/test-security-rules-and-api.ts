@@ -252,66 +252,85 @@ async function run() {
     `appUrlAllowed=${appUrlAllowed}, evilWithProxyAllowed=${evilWithProxyAllowed}`
   );
 
-  // 8. Pruebas HTTP reales contra createApiRouter() (puerto efímero local)
+  // 8. Pruebas HTTP reales contra createApiRouter() (puerto efímero local, sin credenciales Google/ADC)
   const { default: express } = await import('express');
   const { createApiRouter } = await import('../server/apiRouter');
+  const { admin, FieldValue } = await import('../server/firebaseAdmin');
+  const originalFirestore = admin.firestore;
+  admin.firestore = Object.assign(
+    () =>
+      ({
+        collection: () => ({
+          doc: () => ({
+            get: async () => ({ exists: false, data: () => undefined }),
+          }),
+        }),
+      }) as any,
+    { FieldValue }
+  );
+
   const app = express();
   app.use('/api', createApiRouter());
-  await new Promise<void>((resolve, reject) => {
-    const srv = app.listen(0, '127.0.0.1', async () => {
-      try {
-        const addr = srv.address() as { port: number };
-        const baseUrl = `http://127.0.0.1:${addr.port}`;
-        const privateEndpoints: Array<[string, string]> = [
-          ['GET', '/api/listUsers'],
-          ['GET', '/api/backup-zip'],
-          ['POST', '/api/ocr-analyze'],
-          ['POST', '/api/askGeminiAssistant'],
-          ['POST', '/api/createUserAccount'],
-          ['POST', '/api/uploadLogo'],
-          ['POST', '/api/resetLogo'],
-          ['GET', '/api/whatsapp/status'],
-          ['GET', '/api/whatsapp/qr'],
-          ['GET', '/api/whatsapp/offline-queue'],
-          ['GET', '/api/whatsapp/contacts'],
-          ['POST', '/api/whatsapp/send'],
-        ];
-        for (const [method, ep] of privateEndpoints) {
-          const resp = await fetch(`${baseUrl}${ep}`, {
-            method,
-            headers: method === 'POST' ? { 'Content-Type': 'application/json' } : {},
-            body: method === 'POST' ? '{}' : undefined,
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const srv = app.listen(0, '127.0.0.1', async () => {
+        try {
+          const addr = srv.address() as { port: number };
+          const baseUrl = `http://127.0.0.1:${addr.port}`;
+          const privateEndpoints: Array<[string, string]> = [
+            ['GET', '/api/listUsers'],
+            ['GET', '/api/backup-zip'],
+            ['POST', '/api/ocr-analyze'],
+            ['POST', '/api/askGeminiAssistant'],
+            ['POST', '/api/createUserAccount'],
+            ['POST', '/api/uploadLogo'],
+            ['POST', '/api/resetLogo'],
+            ['GET', '/api/whatsapp/status'],
+            ['GET', '/api/whatsapp/qr'],
+            ['GET', '/api/whatsapp/offline-queue'],
+            ['GET', '/api/whatsapp/contacts'],
+            ['POST', '/api/whatsapp/send'],
+          ];
+          for (const [method, ep] of privateEndpoints) {
+            const resp = await fetch(`${baseUrl}${ep}`, {
+              method,
+              headers: method === 'POST' ? { 'Content-Type': 'application/json' } : {},
+              body: method === 'POST' ? '{}' : undefined,
+            });
+            assert(
+              resp.status === 401,
+              `HTTP ${method} ${ep} sin Authorization retorna 401`,
+              `status=${resp.status}`
+            );
+          }
+
+          const brandingResp = await fetch(`${baseUrl}/api/getBranding`);
+          const brandingJson = (await brandingResp.json()) as { success?: boolean; logoUrl?: string };
+          assert(
+            brandingResp.status === 200 && brandingJson.success === true && Boolean(brandingJson.logoUrl),
+            'HTTP GET /api/getBranding público justificado retorna 200 sin depender de ADC',
+            `status=${brandingResp.status}, logoUrl=${brandingJson.logoUrl}`
+          );
+
+          const corsBadResp = await fetch(`${baseUrl}/api/listUsers`, {
+            method: 'OPTIONS',
+            headers: { Origin: 'https://evil.example.com' },
           });
           assert(
-            resp.status === 401,
-            `HTTP ${method} ${ep} sin Authorization retorna 401`,
-            `status=${resp.status}`
+            corsBadResp.status === 403 && corsBadResp.headers.get('access-control-allow-origin') === null,
+            'HTTP OPTIONS con origen no autorizado retorna 403 y sin cabecera ACAO *',
+            `status=${corsBadResp.status}, ACAO=${corsBadResp.headers.get('access-control-allow-origin') || 'null'}`
           );
+
+          srv.close(() => resolve());
+        } catch (err) {
+          srv.close(() => reject(err));
         }
-
-        const brandingResp = await fetch(`${baseUrl}/api/getBranding`);
-        assert(
-          brandingResp.status === 200,
-          'HTTP GET /api/getBranding público justificado retorna 200',
-          `status=${brandingResp.status}`
-        );
-
-        const corsBadResp = await fetch(`${baseUrl}/api/listUsers`, {
-          method: 'OPTIONS',
-          headers: { Origin: 'https://evil.example.com' },
-        });
-        assert(
-          corsBadResp.status === 403 && corsBadResp.headers.get('access-control-allow-origin') === null,
-          'HTTP OPTIONS con origen no autorizado retorna 403 y sin cabecera ACAO *',
-          `status=${corsBadResp.status}, ACAO=${corsBadResp.headers.get('access-control-allow-origin') || 'null'}`
-        );
-
-        srv.close(() => resolve());
-      } catch (err) {
-        srv.close(() => reject(err));
-      }
+      });
     });
-  });
+  } finally {
+    admin.firestore = originalFirestore;
+  }
 
   console.log('===================================================================');
   console.log(`  FASE 0.2 CERTIFICADA: ${passed}/${total} PRUEBAS PASS`);

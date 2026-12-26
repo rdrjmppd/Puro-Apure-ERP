@@ -17,6 +17,9 @@
 import fs from 'fs';
 import path from 'path';
 import {
+  COLLECTIONS_COLLECTION,
+  SALES_COLLECTION,
+  SalesCollectionsService,
   applyPaymentToSale,
   buildSellerEvolutionSummaries,
   computeInstallmentDelayStatus,
@@ -27,6 +30,7 @@ import {
   mergeLiveAndPendingRecords,
   normalizeRifCedula,
 } from '../src/services/salesCollectionsService';
+import { offlineSyncEngine } from '../src/services/offlineSyncEngine';
 import { centsRound } from '../src/services/financialAnalyticsService';
 import { validateCreateUserInput, validatePhoneField } from '../server/createUserAccount';
 import {
@@ -613,6 +617,197 @@ async function run() {
     'mergeLiveAndPendingRecords fusiona registros sincronizados y pendientes offline con cero duplicados',
     `mergedCount=${mergedSales.length} (IDs únicos: ${mergedSales.map((s) => s.id).join(', ')})`
   );
+
+  // 6C. Flujo real end-to-end de VENDEDOR: registrar venta + cobro SIN CONEXIÓN y sincronizar al reconectar sin duplicados
+  const memoryLocalStorage = new Map<string, string>();
+  const origLocalStorageDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const origNavigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const origEnqueue = offlineSyncEngine.enqueueMutation.bind(offlineSyncEngine);
+  const origFlush = offlineSyncEngine.flushQueue.bind(offlineSyncEngine);
+
+  let simulatedOnline = false;
+  const offlineQueue: Array<{
+    collectionName: string;
+    docId: string;
+    action: 'SET' | 'UPDATE' | 'DELETE';
+    payload: Record<string, any>;
+    enqueuedAt: number;
+  }> = [];
+  const remoteFirestore = new Map<string, Map<string, Record<string, any>>>([
+    [SALES_COLLECTION, new Map()],
+    [COLLECTIONS_COLLECTION, new Map()],
+  ]);
+  let logicalClock = 10000;
+
+  try {
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: (k: string) => (memoryLocalStorage.has(k) ? memoryLocalStorage.get(k)! : null),
+        setItem: (k: string, v: string) => {
+          memoryLocalStorage.set(k, String(v));
+        },
+        removeItem: (k: string) => {
+          memoryLocalStorage.delete(k);
+        },
+        clear: () => {
+          memoryLocalStorage.clear();
+        },
+      },
+    });
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        get onLine() {
+          return simulatedOnline;
+        },
+      },
+    });
+
+    offlineSyncEngine.enqueueMutation = async (collectionName, docId, action, payload) => {
+      logicalClock += 10;
+      offlineQueue.push({
+        collectionName,
+        docId,
+        action,
+        payload: JSON.parse(JSON.stringify(payload)),
+        enqueuedAt: logicalClock,
+      });
+      return `mut_${logicalClock}`;
+    };
+
+    offlineSyncEngine.flushQueue = async () => {
+      if (!simulatedOnline) {
+        return { syncedCount: 0, errors: 0 };
+      }
+      const compacted = deduplicateOfflineOperations(offlineQueue);
+      for (const op of compacted) {
+        let colMap = remoteFirestore.get(op.collectionName);
+        if (!colMap) {
+          colMap = new Map();
+          remoteFirestore.set(op.collectionName, colMap);
+        }
+        const prev = colMap.get(op.docId) || {};
+        colMap.set(op.docId, { ...prev, ...op.payload, pendingOfflineSync: false });
+      }
+      offlineQueue.length = 0;
+      return { syncedCount: compacted.length, errors: 0 };
+    };
+
+    // Paso 1 (OFFLINE): VENDEDOR registra venta por cuotas sin conexión
+    const offlineSale = await SalesCollectionsService.createSale({
+      vendedorUid: 'uid_vend_offline_1',
+      vendedorNombre: 'Carlos Ruta Apure',
+      vendedorTelefono: '+58 414-3210987',
+      cliente: basicDirectoryFromLegacy[0],
+      isNewClient: false,
+      existingDirectory: basicDirectoryFromLegacy,
+      existingSales: [],
+      productoNombre: 'Pollo beneficiado (precio pendiente)',
+      cantidad: 120,
+      unidad: 'kg',
+      precioUnitarioUSD: 5,
+      fechaVenta: '2026-12-26',
+      modalidadVenta: 'CUOTAS',
+      montoInicialUSD: 200,
+      numeroCuotas: 2,
+      fechasCuotas: ['2027-01-10', '2027-01-25'],
+    });
+
+    assert(
+      offlineSale.pendingOfflineSync === true &&
+        offlineSale.id.startsWith('vta_') &&
+        offlineSale.montoTotalUSD === 600 &&
+        offlineSale.saldoPendienteUSD === 600 &&
+        offlineSale.condicionCliente === 'RECURRENTE' &&
+        remoteFirestore.get(SALES_COLLECTION)!.size === 0 &&
+        offlineQueue.length === 1,
+      'VENDEDOR registra venta OFFLINE (pendingOfflineSync=true, 0 escrituras remotas, encolada en buffer local)',
+      `saleId=${offlineSale.id}, total=$${offlineSale.montoTotalUSD}, cola=${offlineQueue.length}, remoto=${remoteFirestore.get(SALES_COLLECTION)!.size}`
+    );
+
+    // Paso 2 (OFFLINE): VENDEDOR registra cobro de inicial ($200) sobre la misma venta aún sin conexión
+    const offlinePayment = await SalesCollectionsService.registerPayment(offlineSale, {
+      montoCobradoUSD: 200,
+      fechaCobro: '2026-12-26',
+      horaCobro: '10:30',
+      metodoPago: 'PAGO_MOVIL',
+      cuotaNumero: 0,
+      referencia: 'PM-OFF-7788',
+    });
+
+    // Simular reintento accidental duplicado del mismo cobro antes de recuperar señal
+    await offlineSyncEngine.enqueueMutation(
+      COLLECTIONS_COLLECTION,
+      offlinePayment.cobroRecord.id,
+      'SET',
+      offlinePayment.cobroRecord,
+      { offline: true }
+    );
+
+    const rawOverlayAfterOffline = JSON.parse(
+      memoryLocalStorage.get('puro_apure_sales_pending_overlay_v1') || '{}'
+    );
+
+    assert(
+      offlinePayment.updatedSale.pendingOfflineSync === true &&
+        offlinePayment.cobroRecord.pendingOfflineSync === true &&
+        offlinePayment.updatedSale.montoCobradoUSD === 200 &&
+        offlinePayment.updatedSale.saldoPendienteUSD === 400 &&
+        offlinePayment.updatedSale.estadoCobranza === 'PARCIAL' &&
+        Object.keys(rawOverlayAfterOffline.sales || {}).length === 1 &&
+        Object.keys(rawOverlayAfterOffline.cobros || {}).length === 1 &&
+        offlineQueue.length === 4 &&
+        remoteFirestore.get(SALES_COLLECTION)!.size === 0 &&
+        remoteFirestore.get(COLLECTIONS_COLLECTION)!.size === 0,
+      'VENDEDOR registra cobro OFFLINE sobre la venta local y buffer retiene reintentos sin tocar red',
+      `cobroId=${offlinePayment.cobroRecord.id}, saldo=$${offlinePayment.updatedSale.saldoPendienteUSD}, colaBruta=${offlineQueue.length}, overlaySales=1, overlayCobros=1`
+    );
+
+    // Paso 3 (RECONEXIÓN): Recuperar conectividad y ejecutar flush + re-flush idempotente
+    simulatedOnline = true;
+    const flush1 = await SalesCollectionsService.flushOfflineSalesQueue();
+    const flush2 = await SalesCollectionsService.flushOfflineSalesQueue();
+
+    const syncedSales = Array.from(remoteFirestore.get(SALES_COLLECTION)!.values()) as VentaComercial[];
+    const syncedCobros = Array.from(remoteFirestore.get(COLLECTIONS_COLLECTION)!.values()) as CobroComercial[];
+
+    // Simular vista del VENDEDOR fusionando snapshot sincronizado + overlay local pendiente
+    const pendingSalesList = Object.values(rawOverlayAfterOffline.sales || {}) as VentaComercial[];
+    const pendingCobrosList = Object.values(rawOverlayAfterOffline.cobros || {}) as CobroComercial[];
+    const finalMergedSales = mergeLiveAndPendingRecords(syncedSales, pendingSalesList);
+    const finalMergedCobros = mergeLiveAndPendingRecords(syncedCobros, pendingCobrosList);
+
+    assert(
+      flush1.syncedCount === 2 &&
+        flush1.errors === 0 &&
+        flush2.syncedCount === 0 &&
+        syncedSales.length === 1 &&
+        syncedCobros.length === 1 &&
+        syncedSales[0].id === offlineSale.id &&
+        syncedSales[0].montoCobradoUSD === 200 &&
+        syncedSales[0].saldoPendienteUSD === 400 &&
+        syncedCobros[0].id === offlinePayment.cobroRecord.id &&
+        syncedCobros[0].referencia === 'PM-OFF-7788' &&
+        finalMergedSales.length === 1 &&
+        finalMergedCobros.length === 1,
+      'Al reconectar red, 4 mutaciones brutas sincronizan exactamente en 1 venta + 1 cobro con CERO duplicados (incluyendo re-flush y fusión live+overlay)',
+      `flush1=${flush1.syncedCount} docs, flush2=${flush2.syncedCount} docs, ventasRemotas=${syncedSales.length}, cobrosRemotos=${syncedCobros.length}, vistaFinal=${finalMergedSales.length} venta / ${finalMergedCobros.length} cobro`
+    );
+  } finally {
+    offlineSyncEngine.enqueueMutation = origEnqueue;
+    offlineSyncEngine.flushQueue = origFlush;
+    if (origLocalStorageDescriptor) {
+      Object.defineProperty(globalThis, 'localStorage', origLocalStorageDescriptor);
+    } else {
+      delete (globalThis as any).localStorage;
+    }
+    if (origNavigatorDescriptor) {
+      Object.defineProperty(globalThis, 'navigator', origNavigatorDescriptor);
+    } else {
+      delete (globalThis as any).navigator;
+    }
+  }
 
   // =========================================================================
   // CASO 7: Aislamiento del Asistente Fabi para VENDEDOR
