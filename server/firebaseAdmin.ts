@@ -54,9 +54,24 @@ try {
 } catch {}
 
 const targetProjectId =
+  process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID?.trim() ||
   configJson?.projectId ||
-  process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID ||
   'puro-apure-erp';
+
+/**
+ * Resuelve el ID de base de datos Firestore con la misma precedencia que el frontend
+ * (NEXT_PUBLIC_FIREBASE_FIRESTORE_DATABASE_ID primero) y unificado en '(default)' (Opción A),
+ * evitando split-brain con la base nombrada sin uso en firebase-applet-config.json.
+ */
+export function resolveFirestoreDatabaseId(
+  env: NodeJS.ProcessEnv = process.env
+): string {
+  const envDbId = env.NEXT_PUBLIC_FIREBASE_FIRESTORE_DATABASE_ID?.trim();
+  if (envDbId) {
+    return envDbId;
+  }
+  return '(default)';
+}
 
 // Enruta la cuota de Identity Toolkit / Firebase Admin hacia el proyecto Firebase objetivo (puro-apure-erp)
 // en lugar del proyecto anfitrión del entorno de ejecución.
@@ -96,13 +111,11 @@ export const adminApp =
 
 export const adminAuth = getAuth(adminApp);
 
-const targetDbId =
-  configJson?.firestoreDatabaseId ||
-  process.env.NEXT_PUBLIC_FIREBASE_FIRESTORE_DATABASE_ID;
+export const targetFirestoreDatabaseId = resolveFirestoreDatabaseId();
 
 export const adminDb =
-  targetDbId && targetDbId !== '(default)'
-    ? getFirestore(adminApp, targetDbId)
+  targetFirestoreDatabaseId && targetFirestoreDatabaseId !== '(default)'
+    ? getFirestore(adminApp, targetFirestoreDatabaseId)
     : getFirestore(adminApp);
 
 // Configuración DevSecOps: ignorar propiedades undefined en escrituras del servidor

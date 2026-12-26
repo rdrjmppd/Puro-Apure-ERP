@@ -2,35 +2,31 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import type { IncomingMessage, ServerResponse } from 'http';
-import admin, { hasAdminCredentials } from './firebaseAdmin';
+import admin, { hasAdminCredentials, resolveFirestoreDatabaseId } from './firebaseAdmin';
 
-function loadFirebaseAppletConfig(): { projectId: string; firestoreDatabaseId: string } {
+function loadFirebaseAppletProjectId(): string {
   try {
     const raw = fs.readFileSync(path.resolve(process.cwd(), 'firebase-applet-config.json'), 'utf8');
     const parsed = JSON.parse(raw);
-    return {
-      projectId: typeof parsed?.projectId === 'string' ? parsed.projectId : '',
-      firestoreDatabaseId:
-        typeof parsed?.firestoreDatabaseId === 'string' && parsed.firestoreDatabaseId
-          ? parsed.firestoreDatabaseId
-          : '(default)',
-    };
+    return typeof parsed?.projectId === 'string' ? parsed.projectId : '';
   } catch {
-    return { projectId: '', firestoreDatabaseId: '(default)' };
+    return '';
   }
 }
 
-const FIREBASE_APPLET_CONFIG = loadFirebaseAppletConfig();
-const FIREBASE_APPLET_PROJECT_ID = FIREBASE_APPLET_CONFIG.projectId;
+const FIREBASE_APPLET_PROJECT_ID = loadFirebaseAppletProjectId();
 const VALID_UID_PATTERN = /^[a-zA-Z0-9_-]{1,128}$/;
 
 async function fetchUserRoleViaFirestoreRest(uid: string, bearerToken: string): Promise<AppRole | null> {
-  if (!FIREBASE_APPLET_PROJECT_ID || !VALID_UID_PATTERN.test(uid)) {
+  const projectId =
+    process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID?.trim() ||
+    FIREBASE_APPLET_PROJECT_ID;
+  if (!projectId || !VALID_UID_PATTERN.test(uid)) {
     return null;
   }
-  const dbId = FIREBASE_APPLET_CONFIG.firestoreDatabaseId || '(default)';
+  const dbId = resolveFirestoreDatabaseId();
   const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-    FIREBASE_APPLET_PROJECT_ID
+    projectId
   )}/databases/${encodeURIComponent(dbId)}/documents/users/${encodeURIComponent(uid)}`;
 
   try {

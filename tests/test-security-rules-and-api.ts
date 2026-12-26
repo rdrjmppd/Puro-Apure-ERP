@@ -255,7 +255,30 @@ async function run() {
   // 8. Pruebas HTTP reales contra createApiRouter() (puerto efímero local, sin credenciales Google/ADC)
   const { default: express } = await import('express');
   const { createApiRouter } = await import('../server/apiRouter');
-  const { admin, FieldValue } = await import('../server/firebaseAdmin');
+  const {
+    admin,
+    FieldValue,
+    resolveFirestoreDatabaseId,
+    targetFirestoreDatabaseId,
+  } = await import('../server/firebaseAdmin');
+
+  assert(
+    resolveFirestoreDatabaseId({}) === '(default)' &&
+      resolveFirestoreDatabaseId({ NEXT_PUBLIC_FIREBASE_FIRESTORE_DATABASE_ID: '  (default)  ' }) === '(default)' &&
+      resolveFirestoreDatabaseId({ NEXT_PUBLIC_FIREBASE_FIRESTORE_DATABASE_ID: 'custom-db' }) === 'custom-db' &&
+      targetFirestoreDatabaseId === '(default)',
+    'Backend unificado en (default) (Opción A) con precedencia NEXT_PUBLIC_FIREBASE_FIRESTORE_DATABASE_ID',
+    `targetFirestoreDatabaseId=${targetFirestoreDatabaseId}`
+  );
+
+  const authMwSource = fs.readFileSync(path.resolve(process.cwd(), 'server/authMiddleware.ts'), 'utf8');
+  assert(
+    authMwSource.includes('resolveFirestoreDatabaseId()') &&
+      !authMwSource.includes('FIREBASE_APPLET_CONFIG.firestoreDatabaseId'),
+    'server/authMiddleware.ts usa resolveFirestoreDatabaseId() unificado en lugar de la base nombrada',
+    'Sin split-brain en consultas REST de respaldo.'
+  );
+
   const originalFirestore = admin.firestore;
   admin.firestore = Object.assign(
     () =>
