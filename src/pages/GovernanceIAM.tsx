@@ -163,7 +163,7 @@ export const GovernanceIAM: React.FC = () => {
               Ruben Rojas (SUPERADMIN)
             </div>
             <div className="text-[11px] text-purple-400">
-              rdrj.mppd@gmail.com • PIN: 1020
+              rdrj.mppd@gmail.com • Autorización PIN en Servidor
             </div>
           </div>
         </div>
@@ -295,7 +295,7 @@ export const GovernanceIAM: React.FC = () => {
                 </li>
                 <li className="flex items-start gap-2">
                   <span className="text-emerald-400">✓</span>
-                  <span><strong>'ADMIN' (PIN 4 dígitos):</strong> Puede crear insumos, lotes biológicos y transacciones financieras.</span>
+                  <span><strong>'ADMIN' (PIN servidor 4–8 dígitos):</strong> Puede crear insumos, lotes biológicos y transacciones financieras.</span>
                 </li>
                 <li className="flex items-start gap-2">
                   <span className="text-emerald-400">✓</span>
@@ -319,7 +319,7 @@ export const GovernanceIAM: React.FC = () => {
                     <span>init-root-user.js</span>
                   </div>
                   <p className="text-[10px] text-slate-400 mt-1">
-                    One-Time Provisioning de Ruben Rojas (102030) con Custom Claim SUPERADMIN.
+                    Verificación de aprovisionamiento Root con Custom Claim SUPERADMIN.
                   </p>
                 </button>
 

@@ -11,7 +11,18 @@
 
 import React from 'react';
 import { useAuth } from '../context/AuthContext';
+import { ForcePasswordChangeModal } from './ForcePasswordChangeModal';
 import { ShieldAlert, Loader2, Lock, ArrowRight } from 'lucide-react';
+
+/**
+ * Predicado puro de bloqueo obligatorio: si el perfil tiene mustChangePassword === true,
+ * el usuario no puede acceder a ningún módulo del ERP hasta actualizar su contraseña.
+ */
+export function shouldBlockModulesForPasswordChange(
+  userProfile: { mustChangePassword?: boolean } | null | undefined
+): boolean {
+  return Boolean(userProfile && userProfile.mustChangePassword === true);
+}
 
 interface AuthGuardProps {
   children: React.ReactNode;
@@ -92,6 +103,12 @@ export const AuthGuard: React.FC<AuthGuardProps> = ({
         </div>
       </div>
     );
+  }
+
+  // 1.5 Cambio obligatorio de contraseña (primer acceso o rotación forzada):
+  // Bloquea absolutamente todos los módulos hasta completar la actualización.
+  if (shouldBlockModulesForPasswordChange(userProfile)) {
+    return <ForcePasswordChangeModal />;
   }
 
   // 2. Control de Acceso Basado en Atributos (ABAC) & Jerarquía de Roles

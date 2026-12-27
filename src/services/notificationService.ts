@@ -198,34 +198,52 @@ export class NotificationService {
   }
 
   /**
-   * Validador Criptográfico ABAC de PIN de 4 dígitos para Administradores
-   * Utiliza resumen SHA-256 para evitar almacenamiento o exposición de texto plano en memoria.
+   * Verificación exclusiva en servidor del PIN administrativo (4 a 8 dígitos, scrypt salado).
+   * Jamás evalúa PINes ni hashes en el navegador.
    */
-  public static async verifyAdminPinSha256(pin: string): Promise<boolean> {
-    const cleanPin = pin.trim();
-    if (!cleanPin || cleanPin.length !== 4) return false;
-    try {
-      const msgBuffer = new TextEncoder().encode(cleanPin);
-      const hashBuffer = await crypto.subtle.digest('SHA-256', msgBuffer);
-      const hashArray = Array.from(new Uint8Array(hashBuffer));
-      const hashHex = hashArray.map((b) => b.toString(16).padStart(2, '0')).join('');
-      // Hashes SHA-256 autorizados para gobernanza:
-      // '1020' -> f296867839c8befafed32b55a7c11ab4ad14387d2434b970a55237d537bc9353
-      // '2026' -> 158a323a7ba44870f23d96f1516dd70aa48e9a72db4ebb026b0a89e212a208ab
-      const VALID_PIN_HASHES = [
-        'f296867839c8befafed32b55a7c11ab4ad14387d2434b970a55237d537bc9353',
-        '158a323a7ba44870f23d96f1516dd70aa48e9a72db4ebb026b0a89e212a208ab',
-      ];
-      return VALID_PIN_HASHES.includes(hashHex);
-    } catch {
-      return cleanPin === '1020' || cleanPin === '2026';
+  public static async verifyAdminPinOnServer(pin: string): Promise<{
+    authorized: boolean;
+    code?: string;
+    error?: string;
+  }> {
+    const cleanPin = typeof pin === 'string' ? pin.trim() : '';
+    if (!/^\d{4,8}$/.test(cleanPin)) {
+      return {
+        authorized: false,
+        code: 'INVALID_PIN_FORMAT',
+        error: 'Ingrese un PIN numérico válido de entre 4 y 8 dígitos.',
+      };
     }
-  }
 
-  public static verifyAdminPin(pin: string): boolean {
-    const cleanPin = pin.trim();
-    // PIN canónico para Ruben Rojas o Superadmin: '1020' / '2026'
-    return cleanPin === '1020' || cleanPin === '2026';
+    try {
+      const { getAuthHeaders } = await import('../utils/authHeaders');
+      const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
+      const response = await fetch('/api/verifyAdminPin', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ pin: cleanPin }),
+      });
+
+      const data = await response.json().catch(() => ({}));
+      if (response.ok && data?.authorized === true) {
+        return { authorized: true, code: 'AUTHORIZED' };
+      }
+
+      return {
+        authorized: false,
+        code: typeof data?.code === 'string' ? data.code : `HTTP_${response.status}`,
+        error:
+          typeof data?.error === 'string' && data.error.trim()
+            ? data.error
+            : 'PIN administrativo incorrecto o no autorizado por el servidor.',
+      };
+    } catch {
+      return {
+        authorized: false,
+        code: 'NETWORK_ERROR',
+        error: 'No fue posible validar el PIN con el servidor. Verifique su conexión e intente nuevamente.',
+      };
+    }
   }
 }
 

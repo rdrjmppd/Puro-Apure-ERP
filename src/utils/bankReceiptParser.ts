@@ -4,7 +4,7 @@
  * Prohibido el procesamiento de Base64 crudo o sustitución por datos sintéticos.
  */
 
-import { centsRound } from '../services/financialAnalyticsService';
+import { centsRound } from './mathUtils';
 import { TipoComprobanteOCR } from '../types/ocrForensic';
 
 export interface ParsedBankReceipt {

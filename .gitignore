@@ -16,4 +16,6 @@ pending_queue.json
 backups/
 *.zip
 dev-dist/
+*.traineddata
+*.traineddata.gz
 

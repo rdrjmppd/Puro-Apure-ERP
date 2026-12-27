@@ -2,7 +2,7 @@
  * ============================================================================
  * PURO APURE ERP — CATÁLOGO DE MODELOS Y VALIDACIÓN DE CLAVES GEMINI (SERVIDOR)
  * ============================================================================
- * Fuentes oficiales verificadas el 2026-12-25:
+ * Fuentes oficiales verificadas el 2026-12-27:
  * - Modelos vigentes: https://ai.google.dev/gemini-api/docs/models
  * - Formatos de API key: https://ai.google.dev/gemini-api/docs/api-key
  * - Credenciales Google Cloud: https://cloud.google.com/docs/authentication/api-keys
@@ -12,6 +12,9 @@
 export const FABI_PRIMARY_MODEL = 'gemini-helium' as const;
 export const FABI_FAST_MODEL = 'gemini-3.5-flash-lite' as const;
 
+export const FABI_BACKEND_TIMEOUT_MS = 45_000;
+export const FABI_FRONTEND_TIMEOUT_MS = 55_000;
+
 export type FabiVerifiedModelId = typeof FABI_PRIMARY_MODEL | typeof FABI_FAST_MODEL;
 
 export interface FabiModelMetadata {
@@ -19,7 +22,7 @@ export interface FabiModelMetadata {
   tier: 'free_verified';
   role: 'primary' | 'fast_backup';
   status: 'active';
-  thinkingLevel: 'low' | 'minimal';
+  thinkingLevel: 'medium' | 'low' | 'minimal';
   sourceUrl: string;
   verifiedDate: string;
   notes: string;
@@ -31,11 +34,11 @@ export const FABI_MODEL_CATALOG_METADATA: readonly FabiModelMetadata[] = [
     tier: 'free_verified',
     role: 'primary',
     status: 'active',
-    thinkingLevel: 'low',
+    thinkingLevel: 'medium',
     sourceUrl: 'https://ai.google.dev/gemini-api/docs/models',
-    verifiedDate: '2026-12-25',
+    verifiedDate: '2026-12-27',
     notes:
-      'Modelo principal activo para diagnóstico de errores, respuestas personalizadas con contexto operativo vivo y consultas complejas.',
+      'Modelo principal activo de nivel gratuito (ventana 1M tokens) para respuestas contextuales, seguimiento multi-turno y análisis preciso con datos reales del ERP.',
   },
   {
     id: FABI_FAST_MODEL,
@@ -44,18 +47,18 @@ export const FABI_MODEL_CATALOG_METADATA: readonly FabiModelMetadata[] = [
     status: 'active',
     thinkingLevel: 'minimal',
     sourceUrl: 'https://ai.google.dev/gemini-api/docs/models',
-    verifiedDate: '2026-12-25',
+    verifiedDate: '2026-12-27',
     notes:
-      'Modelo rápido y económico para consultas breves, orientación directa y respaldo automático ante fallo o cuota del modelo principal.',
+      'Modelo rápido de respaldo automático de nivel gratuito ante indisponibilidad o cuota del modelo principal.',
   },
 ] as const;
 
 /**
  * Valida si la clave de servidor GEMINI_API_KEY tiene un formato oficial válido:
  * - Claves estándar Google AI Studio / Cloud: prefijo "AIzaSy" (>= 35 caracteres)
- *   Fuente: https://ai.google.dev/gemini-api/docs/api-key (verificado 2026-12-25)
+ *   Fuente: https://ai.google.dev/gemini-api/docs/api-key (verificado 2026-12-27)
  * - Claves modernas Google AI Studio / Cloud Authorization Keys: prefijo "AQ." (>= 30 caracteres)
- *   Fuente: https://cloud.google.com/docs/authentication/api-keys (verificado 2026-12-25)
+ *   Fuente: https://cloud.google.com/docs/authentication/api-keys (verificado 2026-12-27)
  */
 export function isValidGeminiApiKey(rawKey?: string): boolean {
   const key = (rawKey || '').trim();
@@ -67,7 +70,7 @@ export function isValidGeminiApiKey(rawKey?: string): boolean {
 
 /**
  * Modelos vigentes y verificados de nivel gratuito para el Asistente Fabi.
- * Excluye modelos retirados/deprecados (gemini-1.5-*, gemini-2.0-*, gemini-2.5-flash)
+ * Excluye modelos retirados/deprecados (gemini-1.5-*, gemini-2.0-*, gemini-2.5-pro, gemini-2.5-flash)
  * y cualquier identificador no verificado en documentación oficial.
  */
 export const FABI_CANDIDATE_MODELS: readonly FabiVerifiedModelId[] = [
@@ -76,21 +79,12 @@ export const FABI_CANDIDATE_MODELS: readonly FabiVerifiedModelId[] = [
 ] as const;
 
 /**
- * Selecciona el orden de modelos según la complejidad de la consulta:
- * - Consultas diagnósticas, de error, multi-paso o de análisis operativo -> primario primero, rápido como respaldo.
- * - Consultas cortas y directas -> rápido primero, primario como respaldo.
+ * Prioriza coherencia y lectura contextual sobre velocidad:
+ * SIEMPRE intenta primero gemini-helium (principal) y deja gemini-3.5-flash-lite
+ * estrictamente como respaldo automático.
  */
-export function selectFabiModelsForQuery(userMessage: string): FabiVerifiedModelId[] {
-  const clean = (userMessage || '').toLowerCase().trim();
-  const isComplexOrDiagnostic =
-    clean.length >= 90 ||
-    /\b(error|falla|por qu[eé]|problema|conflicto|no funciona|no carga|no lee|concili|ebitda|balance|merma|delta|compar|analiz|diagnost|factura|vencid|lote)\b/.test(
-      clean
-    );
-
-  return isComplexOrDiagnostic
-    ? [FABI_PRIMARY_MODEL, FABI_FAST_MODEL]
-    : [FABI_FAST_MODEL, FABI_PRIMARY_MODEL];
+export function selectFabiModelsForQuery(_userMessage?: string): FabiVerifiedModelId[] {
+  return [FABI_PRIMARY_MODEL, FABI_FAST_MODEL];
 }
 
 /**

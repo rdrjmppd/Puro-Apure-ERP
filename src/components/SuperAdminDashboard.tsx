@@ -27,6 +27,11 @@ import {
 import { db, firebaseConfig, isFirebaseConfigValid } from '../firebase/config';
 import { useAuth } from '../context/AuthContext';
 import {
+  validateStrongPassword,
+  generateSecureTemporaryPassword,
+  PASSWORD_MIN_LENGTH,
+} from '../utils/passwordPolicy';
+import {
   ShieldCheck,
   UserPlus,
   KeyRound,
@@ -44,6 +49,11 @@ import {
   Check,
   X,
   Download,
+  Sparkles,
+  Copy,
+  Eye,
+  EyeOff,
+  ShieldAlert,
 } from 'lucide-react';
 
 type ProvisionableRole = 'SUPERADMIN' | 'ADMIN' | 'VENDEDOR' | 'OBRERO';
@@ -54,6 +64,7 @@ interface ProvisionedUser {
   displayName: string;
   role: ProvisionableRole;
   telefono?: string;
+  mustChangePassword?: boolean;
   claims: {
     role: string;
     isSuperAdmin: boolean;
@@ -111,11 +122,20 @@ export const SuperAdminDashboard: React.FC = () => {
   const [displayName, setDisplayName] = useState('');
   const [telefono, setTelefono] = useState('');
   const [password, setPassword] = useState('');
+  const [showPasswordInput, setShowPasswordInput] = useState(false);
   const [role, setRole] = useState<ProvisionableRole>('OBRERO');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isDownloadingBackup, setIsDownloadingBackup] = useState(false);
   const [notification, setNotification] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
   const [userToDelete, setUserToDelete] = useState<{ uid: string; name: string } | null>(null);
+  const [oneTimeCredentials, setOneTimeCredentials] = useState<{
+    displayName: string;
+    email: string;
+    role: ProvisionableRole;
+    temporaryPassword: string;
+  } | null>(null);
+  const [copiedOneTime, setCopiedOneTime] = useState(false);
+  const [togglingPwdUid, setTogglingPwdUid] = useState<string | null>(null);
 
   // Edición inline de teléfono (ADMIN y SUPERADMIN)
   const [editingPhoneUid, setEditingPhoneUid] = useState<string | null>(null);
@@ -139,6 +159,7 @@ export const SuperAdminDashboard: React.FC = () => {
       displayName: data.displayName || 'Usuario sin nombre',
       role: resolvedRole,
       telefono: typeof data.telefono === 'string' ? data.telefono : '',
+      mustChangePassword: data.mustChangePassword === true,
       claims: data.claims || {
         role: resolvedRole,
         isSuperAdmin: resolvedRole === 'SUPERADMIN',
@@ -291,6 +312,50 @@ export const SuperAdminDashboard: React.FC = () => {
     }
   };
 
+  const handleToggleMustChangePassword = async (usr: ProvisionedUser) => {
+    if (!isSuperAdmin) return;
+    const nextValue = !usr.mustChangePassword;
+    setTogglingPwdUid(usr.uid);
+    try {
+      if (db) {
+        await updateDoc(doc(db, 'users', usr.uid), {
+          mustChangePassword: nextValue,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        const { getAuthHeaders } = await import('../utils/authHeaders');
+        const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
+        const resp = await fetch('/api/admin/setMustChangePassword', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ uid: usr.uid, mustChangePassword: nextValue }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || !data.success) {
+          throw new Error(data.error || 'No se pudo actualizar mustChangePassword.');
+        }
+      }
+      setUsersList((prev) =>
+        prev.map((u) => (u.uid === usr.uid ? { ...u, mustChangePassword: nextValue } : u))
+      );
+      notify(
+        nextValue
+          ? `Se exigirá cambio obligatorio de contraseña a ${usr.displayName} en su próximo inicio de sesión.`
+          : `Se desactivó el cambio obligatorio de contraseña para ${usr.displayName}.`
+      );
+    } catch (err: any) {
+      notify(err?.message || 'Error actualizando política de cambio de contraseña.', 'error');
+    } finally {
+      setTogglingPwdUid(null);
+    }
+  };
+
+  const handleGeneratePassword = () => {
+    const generated = generateSecureTemporaryPassword(14);
+    setPassword(generated);
+    setShowPasswordInput(true);
+  };
+
   const provisionUserViaClientSdk = async (
     cleanEmail: string,
     rawPassword: string,
@@ -363,6 +428,7 @@ export const SuperAdminDashboard: React.FC = () => {
       displayName: cleanDisplayName,
       role: targetRole,
       claims,
+      mustChangePassword: true,
       ...(normalizedPhone ? { telefono: normalizedPhone } : {}),
       ...(updatedExisting ? {} : { createdAt: serverTimestamp() }),
       updatedAt: serverTimestamp(),
@@ -377,6 +443,7 @@ export const SuperAdminDashboard: React.FC = () => {
         displayName: cleanDisplayName,
         role: targetRole,
         telefono: normalizedPhone,
+        mustChangePassword: true,
         claims,
       },
       updatedExisting,
@@ -396,10 +463,16 @@ export const SuperAdminDashboard: React.FC = () => {
       return;
     }
 
+    const passwordValidation = validateStrongPassword(password);
+    if (!passwordValidation.valid) {
+      notify(passwordValidation.errors[0] || 'La contraseña temporal no cumple la política de seguridad.', 'error');
+      return;
+    }
+
     const cleanEmail = email.trim().toLowerCase();
     const cleanDisplayName = displayName.trim();
     const normalizedPhone = phoneValidation.normalized;
-    const rawPassword = password || 'Apure2026*';
+    const rawPassword = password;
 
     setIsSubmitting(true);
 
@@ -430,6 +503,7 @@ export const SuperAdminDashboard: React.FC = () => {
           displayName: data.displayName || cleanDisplayName,
           role: data.role || role,
           telefono: data.telefono || normalizedPhone,
+          mustChangePassword: true,
           claims: data.claims || {
             role,
             isSuperAdmin: role === 'SUPERADMIN',
@@ -465,15 +539,23 @@ export const SuperAdminDashboard: React.FC = () => {
         return [newUser, ...filtered];
       });
 
+      setOneTimeCredentials({
+        displayName: cleanDisplayName,
+        email: cleanEmail,
+        role: newUser.role,
+        temporaryPassword: rawPassword,
+      });
+      setCopiedOneTime(false);
+
       notify(successMessage);
 
       setEmail('');
       setDisplayName('');
       setTelefono('');
       setPassword('');
+      setShowPasswordInput(false);
       setRole('OBRERO');
     } catch (err: any) {
-      console.error('[SuperAdminDashboard] Error al aprovisionar usuario:', err);
       notify(err.message || 'Error al aprovisionar la cuenta.', 'error');
     } finally {
       setIsSubmitting(false);
@@ -641,18 +723,51 @@ export const SuperAdminDashboard: React.FC = () => {
               )}
             </div>
 
-            <div className="space-y-1">
-              <label className="text-xs text-slate-300 font-semibold">
-                Contraseña Temporal
-              </label>
-              <input
-                type="password"
-                value={password}
-                placeholder="Apure2026* (por defecto)"
-                onChange={(e) => setPassword(e.target.value)}
-                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-white outline-none focus:border-purple-500 min-h-[44px]"
-              />
-              <p className="text-[10px] text-slate-500">Dejar en blanco para usar la clave institucional estándar.</p>
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs text-slate-300 font-semibold">
+                  Contraseña Temporal (Obligatoria)
+                </label>
+                <button
+                  type="button"
+                  onClick={handleGeneratePassword}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-purple-950/80 hover:bg-purple-900 border border-purple-700/70 text-purple-200 text-[10px] font-semibold transition cursor-pointer"
+                >
+                  <Sparkles className="w-3 h-3 text-purple-400" />
+                  <span>Generar clave segura</span>
+                </button>
+              </div>
+              <div className="relative">
+                <input
+                  type={showPasswordInput ? 'text' : 'password'}
+                  required
+                  minLength={PASSWORD_MIN_LENGTH}
+                  value={password}
+                  placeholder={`Mín. ${PASSWORD_MIN_LENGTH} caracteres (mayús., minús., número y símbolo)`}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl pl-3 pr-10 py-2.5 text-xs text-white font-mono outline-none focus:border-purple-500 min-h-[44px]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPasswordInput((prev) => !prev)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200 p-1 cursor-pointer"
+                  aria-label="Mostrar u ocultar contraseña temporal"
+                >
+                  {showPasswordInput ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+              {(() => {
+                const pwdCheck = validateStrongPassword(password);
+                return (
+                  <p className={`text-[10px] ${password ? (pwdCheck.valid ? 'text-emerald-400' : 'text-amber-400') : 'text-slate-500'}`}>
+                    {!password
+                      ? 'Sin clave predeterminada. Escriba una contraseña fuerte o genere una aleatoria segura; el usuario deberá cambiarla al iniciar sesión.'
+                      : pwdCheck.valid
+                      ? '✓ Contraseña robusta válida. Se mostrará una sola vez al finalizar y exigirá cambio obligatorio en el primer inicio.'
+                      : pwdCheck.errors[0]}
+                  </p>
+                );
+              })()}
             </div>
 
             {/* SELECTOR EXPLÍCITO DE LOS 4 ROLES */}
@@ -872,10 +987,30 @@ export const SuperAdminDashboard: React.FC = () => {
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-2 shrink-0">
+                      <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
+                        {usr.mustChangePassword && (
+                          <span className="text-[9px] font-mono px-2 py-1 rounded bg-amber-950 text-amber-300 border border-amber-700/70 font-bold">
+                            Cambio clave pendiente
+                          </span>
+                        )}
                         <span className="text-[9px] font-mono px-2 py-1 rounded bg-slate-900 text-slate-400 border border-slate-800">
                           Tier: {usr.claims?.accessTier || resolveAccessTier(usr.role)}
                         </span>
+                        {usr.email !== 'rdrj.mppd@gmail.com' && isSuperAdmin && (
+                          <button
+                            type="button"
+                            disabled={togglingPwdUid === usr.uid}
+                            onClick={() => handleToggleMustChangePassword(usr)}
+                            className={`px-2 py-1 rounded-lg text-[10px] font-semibold border transition cursor-pointer disabled:opacity-50 ${
+                              usr.mustChangePassword
+                                ? 'bg-amber-950/60 hover:bg-amber-900/60 text-amber-300 border-amber-800'
+                                : 'bg-slate-900 hover:bg-slate-800 text-slate-300 border-slate-700'
+                            }`}
+                            title="Exigir o desactivar cambio obligatorio de contraseña en el próximo inicio de sesión"
+                          >
+                            {usr.mustChangePassword ? 'Quitar rotación' : 'Exigir cambio clave'}
+                          </button>
+                        )}
                         {usr.email !== 'rdrj.mppd@gmail.com' && isSuperAdmin && (
                           <button
                             type="button"
@@ -921,6 +1056,75 @@ export const SuperAdminDashboard: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* Modal de Visualización Única de Contraseña Temporal */}
+      {oneTimeCredentials && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-xs">
+          <div className="bg-slate-900 border-2 border-emerald-500/40 rounded-3xl p-6 max-w-md w-full shadow-2xl space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-11 h-11 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center shrink-0">
+                <KeyRound className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-white">Credencial Temporal — Única Visualización</h3>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Entregue esta clave de forma privada a <strong className="text-slate-200">{oneTimeCredentials.displayName}</strong>. No se almacena en base de datos ni podrá volver a consultarse al cerrar.
+                </p>
+              </div>
+            </div>
+
+            <div className="p-4 bg-slate-950 border border-slate-800 rounded-2xl space-y-2 font-mono text-xs">
+              <div className="flex justify-between gap-2 text-slate-400">
+                <span>Correo:</span>
+                <span className="text-slate-200">{oneTimeCredentials.email}</span>
+              </div>
+              <div className="flex justify-between gap-2 text-slate-400">
+                <span>Rol:</span>
+                <span className="text-emerald-400 font-bold">{oneTimeCredentials.role}</span>
+              </div>
+              <div className="pt-2 border-t border-slate-800 space-y-1">
+                <span className="text-[10px] uppercase text-slate-500">Contraseña temporal (cambio obligatorio al iniciar sesión):</span>
+                <div className="flex items-center justify-between gap-2 bg-slate-900 border border-emerald-700/50 rounded-xl px-3 py-2">
+                  <span className="text-sm text-emerald-300 font-bold select-all break-all">
+                    {oneTimeCredentials.temporaryPassword}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(oneTimeCredentials.temporaryPassword);
+                        setCopiedOneTime(true);
+                      } catch {
+                        notify('Seleccione y copie la contraseña manualmente.', 'error');
+                      }
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-sans font-semibold flex items-center gap-1 shrink-0 cursor-pointer"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>{copiedOneTime ? 'Copiada' : 'Copiar'}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="p-3 rounded-xl bg-amber-950/40 border border-amber-700/50 text-amber-200 text-[11px] flex items-start gap-2">
+              <ShieldAlert className="w-4 h-4 shrink-0 text-amber-400 mt-0.5" />
+              <span>Al iniciar sesión por primera vez, el sistema bloqueará todos los módulos hasta que el usuario defina su propia contraseña.</span>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setOneTimeCredentials(null);
+                setCopiedOneTime(false);
+              }}
+              className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold min-h-[44px] cursor-pointer"
+            >
+              Ya copié la clave — Cerrar esta ventana
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Modal Nativo de Confirmación de Eliminación */}
       {userToDelete && (

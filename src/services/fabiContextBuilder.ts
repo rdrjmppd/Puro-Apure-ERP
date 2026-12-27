@@ -50,12 +50,20 @@ export interface FabiOverdueInvoiceSummary {
   diasRestantes: number;
 }
 
+export interface FabiSellerPendingSaleSummary {
+  cliente: string;
+  producto: string;
+  saldoUSD: number;
+  estado: string;
+  proximaCuotaFecha?: string;
+}
+
 export interface FabiLiveOperationalSnapshot {
   capturedAt: number;
   isOnline: boolean;
   pendingOfflineMutations: number;
   bcvRate?: number;
-  // Visible para OBRERO, ADMIN y SUPERADMIN (bloqueado a USUARIO)
+  // Visible para OBRERO, ADMIN y SUPERADMIN (bloqueado a USUARIO y VENDEDOR)
   activeBatches?: FabiActiveBatchSummary[];
   inventorySummary?: {
     totalItems: number;
@@ -71,8 +79,16 @@ export interface FabiLiveOperationalSnapshot {
     totalPendingUSD: number;
     overdueInstallmentsCount: number;
     pendingAgendaCount: number;
+    topPendingSales?: FabiSellerPendingSaleSummary[];
   };
   // Exclusivo ADMIN y SUPERADMIN (bloqueado a VENDEDOR, OBRERO y USUARIO)
+  salesOverviewSummary?: {
+    totalSalesCount: number;
+    totalSoldUSD: number;
+    totalCollectedUSD: number;
+    totalPendingUSD: number;
+    overdueSalesCount: number;
+  };
   payablesSummary?: {
     overdueCount: number;
     dueSoonCount: number;
@@ -167,13 +183,26 @@ export function sanitizeLiveContextByRole(
   if (role === 'VENDEDOR') {
     if (raw?.sellerSalesSummary && typeof raw.sellerSalesSummary === 'object') {
       const s = raw.sellerSalesSummary;
+      const topPendingSales = Array.isArray(s.topPendingSales)
+        ? s.topPendingSales.slice(0, 5).map((item) => ({
+            cliente: String(item.cliente || '').slice(0, 80),
+            producto: String(item.producto || '').slice(0, 64),
+            saldoUSD: Number(Math.max(0, Number(item.saldoUSD) || 0).toFixed(2)),
+            estado: String(item.estado || 'PENDIENTE').slice(0, 24),
+            proximaCuotaFecha: item.proximaCuotaFecha
+              ? String(item.proximaCuotaFecha).slice(0, 16)
+              : undefined,
+          }))
+        : undefined;
+
       base.sellerSalesSummary = {
         totalSalesCount: Math.max(0, Math.floor(Number(s.totalSalesCount) || 0)),
-        totalSoldUSD: Number((Math.max(0, Number(s.totalSoldUSD) || 0)).toFixed(2)),
-        totalCollectedUSD: Number((Math.max(0, Number(s.totalCollectedUSD) || 0)).toFixed(2)),
-        totalPendingUSD: Number((Math.max(0, Number(s.totalPendingUSD) || 0)).toFixed(2)),
+        totalSoldUSD: Number(Math.max(0, Number(s.totalSoldUSD) || 0).toFixed(2)),
+        totalCollectedUSD: Number(Math.max(0, Number(s.totalCollectedUSD) || 0).toFixed(2)),
+        totalPendingUSD: Number(Math.max(0, Number(s.totalPendingUSD) || 0).toFixed(2)),
         overdueInstallmentsCount: Math.max(0, Math.floor(Number(s.overdueInstallmentsCount) || 0)),
         pendingAgendaCount: Math.max(0, Math.floor(Number(s.pendingAgendaCount) || 0)),
+        ...(topPendingSales && topPendingSales.length > 0 ? { topPendingSales } : {}),
       };
     }
     return base;
@@ -260,6 +289,17 @@ export function sanitizeLiveContextByRole(
     };
   }
 
+  if (raw?.salesOverviewSummary && typeof raw.salesOverviewSummary === 'object') {
+    const so = raw.salesOverviewSummary;
+    base.salesOverviewSummary = {
+      totalSalesCount: Math.max(0, Math.floor(Number(so.totalSalesCount) || 0)),
+      totalSoldUSD: Number(Math.max(0, Number(so.totalSoldUSD) || 0).toFixed(2)),
+      totalCollectedUSD: Number(Math.max(0, Number(so.totalCollectedUSD) || 0).toFixed(2)),
+      totalPendingUSD: Number(Math.max(0, Number(so.totalPendingUSD) || 0).toFixed(2)),
+      overdueSalesCount: Math.max(0, Math.floor(Number(so.overdueSalesCount) || 0)),
+    };
+  }
+
   return base;
 }
 
@@ -301,7 +341,8 @@ export function buildScreenContext(
 export function formatOperationalContextForSystemPrompt(
   user: FabiUserContext,
   screen: FabiScreenContext,
-  live: FabiLiveOperationalSnapshot
+  live: FabiLiveOperationalSnapshot,
+  verifiedCalculationsBlock?: string
 ): string {
   const lines: string[] = [
     'CONTEXTO ACTIVO DE LA SESIÓN (USA ESTOS DATOS REALES; NUNCA INVENTES OTROS):',
@@ -327,8 +368,22 @@ export function formatOperationalContextForSystemPrompt(
           2
         )} USD, ${s.overdueInstallmentsCount} cuota(s) atrasada(s), ${s.pendingAgendaCount} visita(s)/llamada(s) planificada(s).`
       );
+      if (s.topPendingSales && s.topPendingSales.length > 0) {
+        const detail = s.topPendingSales
+          .map(
+            (item) =>
+              `${item.cliente} (${item.producto}, saldo $${item.saldoUSD.toFixed(2)}, estado ${item.estado}${
+                item.proximaCuotaFecha ? `, próx. cuota ${item.proximaCuotaFecha}` : ''
+              })`
+          )
+          .join('; ');
+        lines.push(`   - Detalle de ventas propias con saldo pendiente: ${detail}`);
+      }
     } else {
       lines.push('   - Ventas y Cobranza propias: sin ventas propias cargadas en este momento.');
+    }
+    if (verifiedCalculationsBlock) {
+      lines.push('', verifiedCalculationsBlock);
     }
     return lines.join('\n');
   }
@@ -360,6 +415,16 @@ export function formatOperationalContextForSystemPrompt(
   }
 
   if (isAdminOrSuperAdmin(user.role)) {
+    if (live.salesOverviewSummary) {
+      const so = live.salesOverviewSummary;
+      lines.push(
+        `   - Ventas y Cobranza globales: ${so.totalSalesCount} venta(s), vendido $${so.totalSoldUSD.toFixed(
+          2
+        )} USD, cobrado $${so.totalCollectedUSD.toFixed(2)} USD, pendiente $${so.totalPendingUSD.toFixed(
+          2
+        )} USD, ${so.overdueSalesCount} venta(s) atrasada(s).`
+      );
+    }
     if (live.payablesSummary) {
       const p = live.payablesSummary;
       const top = p.topOverdueInvoices
@@ -386,6 +451,10 @@ export function formatOperationalContextForSystemPrompt(
         `   - CRM/OCR: comprobantes OCR pendientes=${live.crmOcrSummary.pendingOcrPaymentsCount ?? 'sin dato'}, líneas WhatsApp conectadas=${live.crmOcrSummary.connectedWhatsappLines ?? 'sin dato'}.`
       );
     }
+  }
+
+  if (verifiedCalculationsBlock) {
+    lines.push('', verifiedCalculationsBlock);
   }
 
   return lines.join('\n');

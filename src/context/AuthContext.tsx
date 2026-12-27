@@ -20,6 +20,7 @@ export interface UserProfile {
   displayName: string;
   role: UserRole;
   telefono?: string;
+  mustChangePassword?: boolean;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -29,6 +30,8 @@ interface AuthContextType {
   userProfile: UserProfile | null;
   loading: boolean;
   role: UserRole;
+  mustChangePassword: boolean;
+  markPasswordChanged: () => void;
   loginWithCredentials: (email: string, pass: string) => Promise<void>;
   loginWithGoogle: () => Promise<void>;
   handleSignOut: () => Promise<void>;
@@ -144,6 +147,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       // Recuperar de caché local síncrona si existe
       let initialTelefono: string | undefined;
+      let initialMustChangePassword = false;
       try {
         const cachedRaw = localStorage.getItem(`puro_apure_profile_${user.uid}`);
         if (cachedRaw) {
@@ -157,6 +161,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           if (typeof parsed.telefono === 'string' && parsed.telefono.trim()) {
             initialTelefono = parsed.telefono.trim();
           }
+          if (parsed.mustChangePassword === true) {
+            initialMustChangePassword = true;
+          }
         }
       } catch {
         // Fallback seguro a valores por defecto
@@ -169,6 +176,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         displayName: initialDisplayName,
         role: initialRole,
         ...(initialTelefono ? { telefono: initialTelefono } : {}),
+        ...(initialMustChangePassword ? { mustChangePassword: true } : {}),
       };
 
       setUserProfile(optimisticProfile);
@@ -238,6 +246,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                   displayName: data.displayName || user.displayName || optimisticProfile.displayName,
                   role: resolvedRole,
                   ...(typeof data.telefono === 'string' && data.telefono.trim() ? { telefono: data.telefono.trim() } : {}),
+                  mustChangePassword: data.mustChangePassword === true,
                   createdAt: data.createdAt,
                   updatedAt: data.updatedAt,
                 };
@@ -397,7 +406,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
+  const markPasswordChanged = () => {
+    setUserProfile((prev) => {
+      if (!prev) return prev;
+      const next: UserProfile = { ...prev, mustChangePassword: false };
+      try {
+        localStorage.setItem(`puro_apure_profile_${prev.uid}`, JSON.stringify(next));
+        localStorage.setItem('puro_apure_last_active_profile', JSON.stringify(next));
+      } catch {
+        // Ignorar límites de cuota
+      }
+      return next;
+    });
+  };
+
   const role: UserRole = userProfile?.role || 'USUARIO';
+  const mustChangePassword = userProfile?.mustChangePassword === true;
   const isSuperAdmin = role === 'SUPERADMIN';
   const isAdmin = role === 'ADMIN' || isSuperAdmin;
   const isVendedor = role === 'VENDEDOR';
@@ -410,6 +434,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         userProfile,
         loading,
         role,
+        mustChangePassword,
+        markPasswordChanged,
         loginWithCredentials,
         loginWithGoogle,
         handleSignOut,

@@ -7,12 +7,13 @@
 
 import admin, { isPermissionDeniedError } from './firebaseAdmin';
 import { verifyRoleAuthorization } from './authMiddleware';
+import { validateStrongPassword } from '../src/utils/passwordPolicy';
 
 export type ProvisionableRole = 'SUPERADMIN' | 'ADMIN' | 'VENDEDOR' | 'OBRERO';
 
 export interface CreateUserRequest {
   email: string;
-  password?: string;
+  password: string;
   displayName: string;
   role: ProvisionableRole;
   telefono?: string;
@@ -39,6 +40,7 @@ export interface CreateUserResponse {
   displayName?: string;
   role?: ProvisionableRole;
   telefono?: string;
+  mustChangePassword?: boolean;
   claims?: CustomClaimsPayload;
   error?: string;
 }
@@ -80,6 +82,7 @@ export function validateCreateUserInput(reqBody: Partial<CreateUserRequest>): {
   cleanEmail?: string;
   cleanDisplayName?: string;
   normalizedPhone?: string;
+  validatedPassword?: string;
 } {
   const email = typeof reqBody.email === 'string' ? reqBody.email.trim().toLowerCase() : '';
   const displayName = typeof reqBody.displayName === 'string' ? reqBody.displayName.trim() : '';
@@ -107,11 +110,21 @@ export function validateCreateUserInput(reqBody: Partial<CreateUserRequest>): {
     return { valid: false, status: 400, error: phoneCheck.error };
   }
 
+  const passwordCheck = validateStrongPassword(reqBody.password);
+  if (!passwordCheck.valid) {
+    return {
+      valid: false,
+      status: 400,
+      error: `PASSWORD_POLICY_VIOLATION: ${passwordCheck.errors.join(' ')}`,
+    };
+  }
+
   return {
     valid: true,
     cleanEmail: email,
     cleanDisplayName: displayName,
     normalizedPhone: phoneCheck.normalized,
+    validatedPassword: reqBody.password as string,
   };
 }
 
@@ -129,7 +142,7 @@ function resolveAccessTier(role: ProvisionableRole): CustomClaimsPayload['access
 }
 
 export async function createUserAccountHandler(
-  reqBody: CreateUserRequest,
+  reqBody: Partial<CreateUserRequest>,
   authHeader?: string
 ): Promise<CreateUserResponse> {
   // 1. Verificación criptográfica estricta: Solo SUPERADMIN con token válido
@@ -142,7 +155,7 @@ export async function createUserAccountHandler(
     };
   }
 
-  // 2. Validación de Campos (incluyendo teléfono obligatorio para VENDEDOR)
+  // 2. Validación de Campos (contraseña temporal fuerte obligatoria + teléfono obligatorio para VENDEDOR)
   const validation = validateCreateUserInput(reqBody);
   if (!validation.valid) {
     return {
@@ -152,11 +165,11 @@ export async function createUserAccountHandler(
     };
   }
 
-  const role = reqBody.role;
+  const role = reqBody.role as ProvisionableRole;
   const cleanEmail = validation.cleanEmail!;
   const cleanDisplayName = validation.cleanDisplayName!;
   const normalizedPhone = validation.normalizedPhone || '';
-  const rawPassword = reqBody.password || 'Apure2026*';
+  const rawPassword = validation.validatedPassword!;
 
   // Paso Crítico 1: Creación física del usuario en Firebase Authentication (Admin SDK vía ADC)
   let userRecord: { uid: string };
@@ -226,7 +239,7 @@ export async function createUserAccountHandler(
     grantedAt: new Date().toISOString(),
   };
 
-  // Paso Crítico 3: Registro del usuario en Cloud Firestore
+  // Paso Crítico 3: Registro del usuario en Cloud Firestore (nunca guarda la contraseña; exige cambio en primer acceso)
   try {
     const profileDoc: Record<string, any> = {
       uid: userRecord.uid,
@@ -234,6 +247,7 @@ export async function createUserAccountHandler(
       displayName: cleanDisplayName,
       role,
       claims,
+      mustChangePassword: true,
       createdAt: admin.firestore.FieldValue.serverTimestamp(),
       updatedAt: admin.firestore.FieldValue.serverTimestamp(),
     };
@@ -251,9 +265,47 @@ export async function createUserAccountHandler(
     email: cleanEmail,
     displayName: cleanDisplayName,
     role,
+    mustChangePassword: true,
     ...(normalizedPhone ? { telefono: normalizedPhone } : {}),
     claims,
   };
+}
+
+export async function setMustChangePasswordHandler(
+  reqBody: { uid?: string; mustChangePassword?: boolean },
+  authHeader?: string
+): Promise<{ success: boolean; status: number; uid?: string; mustChangePassword?: boolean; error?: string }> {
+  const authCheck = await verifyRoleAuthorization(authHeader, ['SUPERADMIN']);
+  if (!authCheck.authorized) {
+    return {
+      success: false,
+      status: authCheck.status || 403,
+      error: authCheck.error || 'ACCESO_DENEGADO: Únicamente un SUPERADMIN puede gestionar el cambio obligatorio de contraseña.',
+    };
+  }
+
+  const targetUid = typeof reqBody.uid === 'string' ? reqBody.uid.trim() : '';
+  if (!targetUid || !/^[a-zA-Z0-9_-]{1,128}$/.test(targetUid)) {
+    return { success: false, status: 400, error: 'UID de usuario objetivo inválido.' };
+  }
+
+  const flag = Boolean(reqBody.mustChangePassword);
+  try {
+    await admin.firestore().collection('users').doc(targetUid).set(
+      {
+        mustChangePassword: flag,
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      },
+      { merge: true }
+    );
+    return { success: true, status: 200, uid: targetUid, mustChangePassword: flag };
+  } catch (err: any) {
+    return {
+      success: false,
+      status: isPermissionDeniedError(err) ? 503 : 500,
+      error: err?.message || 'No se pudo actualizar el estado mustChangePassword.',
+    };
+  }
 }
 
 export async function listUsersHandler(): Promise<{ success: boolean; users: any[]; error?: string }> {

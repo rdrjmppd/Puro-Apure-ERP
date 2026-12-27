@@ -5,10 +5,12 @@
  * Canal seguro hacia Google GenAI (@google/genai Interactions API).
  * - Clave GEMINI_API_KEY exclusivamente en servidor (acepta AIzaSy y AQ.).
  * - Sanitización obligatoria en servidor del contexto vivo según rol del JWT.
- * - Guardas deterministas de seguridad, privacidad, RBAC y funciones inexistentes
- *   antes de invocar la API externa.
- * - Enrutamiento entre modelos verificados gratuitos (gemini-helium / gemini-3.5-flash-lite)
- *   con circuit breaker ante 429 y respaldo automático al Vault local de 10 módulos.
+ * - Cálculos monetarios deterministas pre-verificados con centsRound en servidor.
+ * - Historial conversacional multi-turno estructurado (hasta 10 turnos, store: false).
+ * - Motor principal verificado: gemini-helium (thinking_level: 'medium');
+ *   respaldo rápido verificado: gemini-3.5-flash-lite (thinking_level: 'minimal').
+ * - Matriz local (queryFabiKnowledgeMatrix) utilizada ÚNICAMENTE como respaldo
+ *   cuando Gemini no está disponible, falla o el usuario está sin conexión.
  * ============================================================================
  */
 
@@ -28,11 +30,13 @@ import {
   sanitizeLiveContextByRole,
 } from '../src/services/fabiContextBuilder';
 import {
+  FABI_BACKEND_TIMEOUT_MS,
   FABI_PRIMARY_MODEL,
   GEMINI_HTTP_OPTIONS,
   isValidGeminiApiKey,
   selectFabiModelsForQuery,
 } from './geminiConfig';
+import { buildVerifiedMetricsPromptBlock } from './fabiVerifiedMath';
 
 export interface ChatHistoryItem {
   role: 'user' | 'model';
@@ -60,17 +64,37 @@ export interface AskGeminiAssistantResponse {
   debugError?: string;
 }
 
+export interface FabiStructuredStep {
+  type: 'user_input' | 'model_output';
+  content: Array<{ type: 'text'; text: string }>;
+}
+
+export interface FabiAssistantDeps {
+  createAiClient?: (apiKey: string) => {
+    interactions: {
+      create: (params: any) => Promise<{ output_text?: string }>;
+    };
+  };
+  timeoutMs?: number;
+}
+
 export { OUT_OF_SCOPE_CANONICAL_REPLY, SECURITY_CANONICAL_REPLY };
 
 /**
  * Rate Limiter en memoria: Ventana deslizante por usuario/rol para proteger cuotas
+ * sin bloquear conversaciones interactivas de seguimiento.
  */
 const rateLimitMap = new Map<string, number[]>();
 const RATE_LIMIT_WINDOW_MS = 60_000;
-const MAX_REQUESTS_PER_WINDOW = 6;
+const MAX_REQUESTS_PER_WINDOW = 20;
 
-// Circuit Breaker: Si la API de Gemini agota cuotas (429/RESOURCE_EXHAUSTED), conmutar temporalmente al Vault local
+// Circuit Breaker: Si la API de Gemini agota cuotas (429/RESOURCE_EXHAUSTED), conmutar temporalmente al respaldo
 let quotaExceededUntil = 0;
+
+export function clearFabiRateLimitForTest(): void {
+  rateLimitMap.clear();
+  quotaExceededUntil = 0;
+}
 
 export function checkRateLimit(key: string): boolean {
   const now = Date.now();
@@ -88,30 +112,50 @@ export function checkRateLimit(key: string): boolean {
   return true;
 }
 
-function buildConversationInput(
+/**
+ * Construye pasos estructurados multi-turno (user_input / model_output) para
+ * ai.interactions.create con store: false (hasta 10 turnos recientes + pregunta actual).
+ */
+export function buildStructuredConversationSteps(
   cleanMessage: string,
   chatHistory: ChatHistoryItem[]
-): string {
-  const recentHistory = chatHistory
-    .slice(-6)
-    .filter((h) => h && typeof h.text === 'string' && h.text.trim().length > 0);
+): FabiStructuredStep[] {
+  const sanitizedHistory = (Array.isArray(chatHistory) ? chatHistory : [])
+    .filter((h) => h && typeof h.text === 'string' && h.text.trim().length > 0)
+    .slice(-10)
+    .map((h) => ({
+      role: h.role === 'model' ? ('model' as const) : ('user' as const),
+      text: h.text.trim().slice(0, 900),
+    }));
 
-  if (recentHistory.length === 0) {
-    return cleanMessage;
+  // Evitar duplicar el mensaje actual si el frontend ya lo incluyó al final del historial
+  if (
+    sanitizedHistory.length > 0 &&
+    sanitizedHistory[sanitizedHistory.length - 1].role === 'user' &&
+    sanitizedHistory[sanitizedHistory.length - 1].text === cleanMessage
+  ) {
+    sanitizedHistory.pop();
   }
 
-  const transcript = recentHistory
-    .map((h) => `${h.role === 'user' ? 'Usuario' : 'Fabi'}: ${h.text.trim().slice(0, 600)}`)
-    .join('\n');
+  const steps: FabiStructuredStep[] = sanitizedHistory.map((turn) => ({
+    type: turn.role === 'user' ? 'user_input' : 'model_output',
+    content: [{ type: 'text', text: turn.text }],
+  }));
 
-  return `Conversación reciente:\n${transcript}\n\nPregunta actual del usuario:\n${cleanMessage}`;
+  steps.push({
+    type: 'user_input',
+    content: [{ type: 'text', text: cleanMessage }],
+  });
+
+  return steps;
 }
 
 /**
  * Manejador principal del asistente Fabi en servidor
  */
 export async function askGeminiAssistantHandler(
-  payload: AskGeminiAssistantRequest
+  payload: AskGeminiAssistantRequest,
+  deps?: FabiAssistantDeps
 ): Promise<AskGeminiAssistantResponse> {
   const currentModule = payload.currentModule || payload.pantalla_actual || 'PANEL_CONTROL';
   const pantallaActual = payload.pantalla_actual || payload.currentModule || '';
@@ -131,12 +175,14 @@ export async function askGeminiAssistantHandler(
   const userContext = buildUserContext(safeRole, payload.userName, payload.userUid);
   const screenContext = buildScreenContext(currentModule, pantallaActual, payload.currentActivity);
   const safeLive = sanitizeLiveContextByRole(safeRole, payload.liveContext);
+  const verifiedCalculationsBlock = buildVerifiedMetricsPromptBlock(safeRole, safeLive);
 
   const runLocalFallback = (offlineLimited: boolean) =>
     queryFabiKnowledgeMatrix(cleanMessage, safeRole, currentModule, pantallaActual, {
       userContext,
       screenContext,
       liveContext: safeLive,
+      verifiedCalculationsBlock,
       offlineLimited,
     });
 
@@ -145,6 +191,7 @@ export async function askGeminiAssistantHandler(
     userContext,
     screenContext,
     liveContext: safeLive,
+    verifiedCalculationsBlock,
   });
   if (boundaryCheck.blocked && boundaryCheck.reply) {
     return {
@@ -154,7 +201,7 @@ export async function askGeminiAssistantHandler(
     };
   }
 
-  // 2. Comando de autodiagnóstico o ping interno (resuelto en local sin consumir cuota)
+  // 2. Comando de autodiagnóstico interno (resuelto en local sin consumir cuota)
   if (
     cleanMessage.toLowerCase() === '/diagnostico' ||
     cleanMessage.toLowerCase() === 'diagnostico'
@@ -187,7 +234,7 @@ export async function askGeminiAssistantHandler(
 
   // 5. Verificación de GEMINI_API_KEY (acepta formatos oficiales AIzaSy y AQ.)
   const apiKey = (process.env.GEMINI_API_KEY || '').trim();
-  if (!isValidGeminiApiKey(apiKey)) {
+  if (!deps?.createAiClient && !isValidGeminiApiKey(apiKey)) {
     return {
       success: true,
       reply: runLocalFallback(false),
@@ -196,44 +243,50 @@ export async function askGeminiAssistantHandler(
   }
 
   try {
-    const ai = new GoogleGenAI({
-      apiKey,
-      httpOptions: GEMINI_HTTP_OPTIONS,
-    });
+    const ai = deps?.createAiClient
+      ? deps.createAiClient(apiKey)
+      : new GoogleGenAI({
+          apiKey,
+          httpOptions: GEMINI_HTTP_OPTIONS,
+        });
 
     const systemInstruction = buildFabiSystemPrompt(safeRole, currentModule, {
       userContext,
       screenContext,
       liveContext: safeLive,
+      verifiedCalculationsBlock,
     });
 
-    const interactionInput = buildConversationInput(cleanMessage, chatHistory);
+    const interactionInput = buildStructuredConversationSteps(cleanMessage, chatHistory);
     const candidateModels = selectFabiModelsForQuery(cleanMessage);
+    const effectiveTimeoutMs = deps?.timeoutMs ?? FABI_BACKEND_TIMEOUT_MS;
 
     let lastErr: unknown = null;
     let responseText = '';
     let usedModel = '';
 
     for (const modelName of candidateModels) {
+      let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
       try {
-        const thinkingLevel = modelName === FABI_PRIMARY_MODEL ? 'low' : 'minimal';
+        // gemini-helium: thinking_level 'medium' para coherencia contextual profunda (sin temperature/top_p)
+        // gemini-3.5-flash-lite: thinking_level 'minimal' como respaldo rápido
+        const thinkingLevel = modelName === FABI_PRIMARY_MODEL ? 'medium' : 'minimal';
         const interactionPromise = ai.interactions.create({
           model: modelName,
           input: interactionInput,
           system_instruction: systemInstruction,
           generation_config: {
             thinking_level: thinkingLevel,
-            max_output_tokens: 1536,
           },
           store: false,
         });
 
-        const timeoutPromise = new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error('GEMINI_API_TIMEOUT')), 10_000)
-        );
+        const timeoutPromise = new Promise<never>((_, reject) => {
+          timeoutHandle = setTimeout(() => reject(new Error('GEMINI_API_TIMEOUT')), effectiveTimeoutMs);
+        });
 
         const interaction = await Promise.race([interactionPromise, timeoutPromise]);
-        responseText = (interaction.output_text || '').trim();
+        responseText = (interaction?.output_text || '').trim();
         if (responseText) {
           usedModel = modelName;
           lastErr = null;
@@ -246,9 +299,11 @@ export async function askGeminiAssistantHandler(
           err?.message?.includes('429') ||
           err?.message?.includes('RESOURCE_EXHAUSTED')
         ) {
-          quotaExceededUntil = Date.now() + 15_000;
-          break;
+          // Si el modelo principal reporta cuota, permitir probar el respaldo antes de abrir el circuit breaker
+          continue;
         }
+      } finally {
+        if (timeoutHandle) clearTimeout(timeoutHandle);
       }
     }
 

@@ -109,6 +109,13 @@ service cloud.firestore {
       allow update: if isSignedIn() && isValidId(userId) && (
         (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])) ||
         (
+          isOwner(userId) &&
+          existing().keys().hasAny(['mustChangePassword']) &&
+          existing().mustChangePassword == true &&
+          incoming().mustChangePassword == false &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['mustChangePassword', 'passwordChangedAt', 'updatedAt'])
+        ) ||
+        (
           isSuperAdmin() &&
           (
             incoming().role != 'VENDEDOR' ||
@@ -117,7 +124,7 @@ service cloud.firestore {
         ) ||
         (
           isAdmin() &&
-          !incoming().diff(existing()).affectedKeys().hasAny(['role']) &&
+          !incoming().diff(existing()).affectedKeys().hasAny(['role', 'claims']) &&
           (
             existing().role != 'VENDEDOR' ||
             (incoming().keys().hasAny(['telefono']) && isValidPhone(incoming().telefono))

@@ -480,9 +480,9 @@ async function runSuite() {
   assert(
     FABI_MODEL_CATALOG_METADATA.length === 2 &&
       FABI_MODEL_CATALOG_METADATA.every(
-        (m) => m.verifiedDate === '2026-12-25' && m.sourceUrl.startsWith('https://ai.google.dev/')
+        (m) => m.verifiedDate === '2026-12-27' && m.sourceUrl.startsWith('https://ai.google.dev/')
       ),
-    'Catálogo de modelos incluye fuente oficial ai.google.dev y fecha 2026-12-25'
+    'Catálogo de modelos incluye fuente oficial ai.google.dev y fecha 2026-12-27'
   );
 
   assert(
@@ -499,14 +499,14 @@ async function runSuite() {
   );
 
   const complexRoute = selectFabiModelsForQuery('¿Por qué sale error de conflicto al conciliar una factura vencida?');
-  const simpleRoute = selectFabiModelsForQuery('Hola Fabi');
+  const simpleRoute = selectFabiModelsForQuery('¿Y cuánto es eso en bolívares?');
   assert(
     complexRoute[0] === 'gemini-helium' && complexRoute[1] === 'gemini-3.5-flash-lite',
     'Consultas complejas/diagnósticas priorizan gemini-helium con respaldo gemini-3.5-flash-lite'
   );
   assert(
-    simpleRoute[0] === 'gemini-3.5-flash-lite' && simpleRoute[1] === 'gemini-helium',
-    'Consultas breves priorizan gemini-3.5-flash-lite con respaldo gemini-helium'
+    simpleRoute[0] === 'gemini-helium' && simpleRoute[1] === 'gemini-3.5-flash-lite',
+    'Consultas breves de seguimiento también priorizan gemini-helium con respaldo gemini-3.5-flash-lite'
   );
 
   console.log('\n======================================================================');

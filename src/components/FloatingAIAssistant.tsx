@@ -151,20 +151,21 @@ export const FloatingAIAssistant: React.FC<FloatingAIAssistantProps> = ({
     };
   }, [effectiveRole]);
 
-  // Lectura en vivo exclusiva de VENDEDOR sobre sus propios registros de Ventas y Cobranza
+  // Lectura en vivo de Ventas y Cobranza (VENDEDOR solo sus propios registros; ADMIN/SUPERADMIN visión global)
   useEffect(() => {
-    if (effectiveRole !== 'VENDEDOR' || !userProfile?.uid) {
+    if ((effectiveRole !== 'VENDEDOR' && !isAdminOrSuperAdmin(effectiveRole)) || !userProfile?.uid) {
       setSellerSales([]);
       setSellerAgenda([]);
       return;
     }
 
+    const salesRole = isAdminOrSuperAdmin(effectiveRole) ? effectiveRole : 'VENDEDOR';
     const unsubSales = SalesCollectionsService.subscribeSales(
-      { role: 'VENDEDOR', uid: userProfile.uid },
+      { role: salesRole, uid: userProfile.uid },
       (sales) => setSellerSales(sales)
     );
     const unsubAgenda = SalesCollectionsService.subscribeAgenda(
-      { role: 'VENDEDOR', uid: userProfile.uid },
+      { role: salesRole, uid: userProfile.uid },
       (items) => setSellerAgenda(items)
     );
 
@@ -238,6 +239,22 @@ export const FloatingAIAssistant: React.FC<FloatingAIAssistantProps> = ({
             const pendingAgendaCount = sellerAgenda.filter(
               (a) => a.estado === 'PLANIFICADA'
             ).length;
+            const topPendingSales = sellerSales
+              .filter((s) => s.saldoPendienteUSD > 0)
+              .sort((a, b) => b.saldoPendienteUSD - a.saldoPendienteUSD)
+              .slice(0, 5)
+              .map((s) => {
+                const nextPendingCuota = s.planPagos.find(
+                  (c) => c.montoPlanificadoUSD - c.montoCobradoUSD > 0
+                );
+                return {
+                  cliente: s.clienteNombre,
+                  producto: s.productoNombre,
+                  saldoUSD: s.saldoPendienteUSD,
+                  estado: s.estadoCobranza,
+                  proximaCuotaFecha: nextPendingCuota?.fechaPlanificada,
+                };
+              });
             return {
               totalSalesCount: sellerSales.length,
               totalSoldUSD,
@@ -245,8 +262,20 @@ export const FloatingAIAssistant: React.FC<FloatingAIAssistantProps> = ({
               totalPendingUSD,
               overdueInstallmentsCount,
               pendingAgendaCount,
+              topPendingSales,
             };
           })()
+        : undefined;
+
+    const salesOverviewSummary =
+      isAdminOrSuperAdmin(effectiveRole) && sellerSales.length > 0
+        ? {
+            totalSalesCount: sellerSales.length,
+            totalSoldUSD: sellerSales.reduce((acc, s) => acc + s.montoTotalUSD, 0),
+            totalCollectedUSD: sellerSales.reduce((acc, s) => acc + s.montoCobradoUSD, 0),
+            totalPendingUSD: sellerSales.reduce((acc, s) => acc + s.saldoPendienteUSD, 0),
+            overdueSalesCount: sellerSales.filter((s) => s.estadoCobranza === 'ATRASADO').length,
+          }
         : undefined;
 
     return sanitizeLiveContextByRole(effectiveRole, {
@@ -255,6 +284,7 @@ export const FloatingAIAssistant: React.FC<FloatingAIAssistantProps> = ({
       pendingOfflineMutations: syncStatus?.pendingCount ?? 0,
       bcvRate: bcvRate && bcvRate > 1 ? bcvRate : undefined,
       sellerSalesSummary,
+      salesOverviewSummary,
       activeBatches,
       inventorySummary: {
         totalItems: liveInventoryItems.length,
@@ -518,13 +548,17 @@ Fecha: ${new Date().toLocaleString()}
     const controller = new AbortController();
     const timeoutId = setTimeout(() => {
       controller.abort();
-    }, 11_000);
+    }, 55_000);
 
     try {
-      const chatHistory = newHistory.map((m) => ({
-        role: (m.sender === 'user' ? 'user' : 'model') as 'user' | 'model',
-        text: m.text,
-      }));
+      // Enviar hasta 10 turnos previos de la conversación (excluyendo el mensaje actual recién agregado)
+      const priorHistory = messages
+        .filter((m) => m.id !== 'welcome_01')
+        .map((m) => ({
+          role: (m.sender === 'user' ? 'user' : 'model') as 'user' | 'model',
+          text: m.text,
+        }))
+        .slice(-10);
 
       try {
         const { getAuthHeaders } = await import('../utils/authHeaders');
@@ -544,7 +578,7 @@ Fecha: ${new Date().toLocaleString()}
             userName: displayName,
             currentActivity,
             liveContext,
-            chatHistory: chatHistory.slice(-6),
+            chatHistory: priorHistory,
           }),
           signal: controller.signal,
         });
@@ -845,7 +879,7 @@ Fecha: ${new Date().toLocaleString()}
                   }`}
                 >
                   <span className="text-xs font-mono text-emerald-400 font-semibold">
-                    Fabi está preparando la respuesta...
+                    Fabi está pensando y analizando tus datos...
                   </span>
                   <div className="flex items-center gap-1">
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-bounce"></span>

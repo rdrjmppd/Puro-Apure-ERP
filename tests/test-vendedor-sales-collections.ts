@@ -33,6 +33,7 @@ import {
 import { offlineSyncEngine } from '../src/services/offlineSyncEngine';
 import { centsRound } from '../src/services/financialAnalyticsService';
 import { validateCreateUserInput, validatePhoneField } from '../server/createUserAccount';
+import { generateSecureTemporaryPassword } from '../src/utils/passwordPolicy';
 import {
   FabiLiveOperationalSnapshot,
   buildScreenContext,
@@ -537,29 +538,31 @@ async function run() {
   // =========================================================================
   console.log('\n--- [Caso 5] Teléfono obligatorio en aprovisionamiento de VENDEDOR ---');
 
+  const ephemeralStrongPwd = generateSecureTemporaryPassword();
+
   const missingPhone = validateCreateUserInput({
     email: 'vendedor1@puroapure.test',
-    password: 'PasswordSeguro123',
+    password: ephemeralStrongPwd,
     displayName: 'Carlos Ventas',
     role: 'VENDEDOR',
   });
   const invalidPhone = validateCreateUserInput({
     email: 'vendedor1@puroapure.test',
-    password: 'PasswordSeguro123',
+    password: ephemeralStrongPwd,
     displayName: 'Carlos Ventas',
     role: 'VENDEDOR',
     telefono: '123',
   });
   const validVendedor = validateCreateUserInput({
     email: 'vendedor1@puroapure.test',
-    password: 'PasswordSeguro123',
+    password: ephemeralStrongPwd,
     displayName: 'Carlos Ventas',
     role: 'VENDEDOR',
     telefono: '+58 414-1234567',
   });
   const validObreroNoPhone = validateCreateUserInput({
     email: 'obrero1@puroapure.test',
-    password: 'PasswordSeguro123',
+    password: ephemeralStrongPwd,
     displayName: 'Pedro Campo',
     role: 'OBRERO',
   });

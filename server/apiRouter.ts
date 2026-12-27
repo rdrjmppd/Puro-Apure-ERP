@@ -2,7 +2,12 @@ import express, { Request, Response, NextFunction, Router } from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fetchBCVRate } from './fetchBCVRate';
-import { createUserAccountHandler, listUsersHandler } from './createUserAccount';
+import {
+  createUserAccountHandler,
+  listUsersHandler,
+  setMustChangePasswordHandler,
+} from './createUserAccount';
+import { verifyAdminPinForActor } from './adminPinService';
 import { askGeminiAssistantHandler } from './askGeminiAssistant';
 import { uploadLogoHandler, resetLogoHandler, getBrandingHandler } from './uploadLogo';
 import {
@@ -169,6 +174,14 @@ export function createApiRouter(): Router {
     }
   });
 
+  router.post('/verifyAdminPin', requireRoles(ADMIN_ROLES), (req: Request, res: Response) => {
+    const authUser = (req as any).authUser;
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const actorKey = String(authUser?.uid || authUser?.email || 'admin');
+    const result = verifyAdminPinForActor(actorKey, body.pin);
+    res.status(result.status).json(result);
+  });
+
   // =========================================================================
   // 4. Administración Root (Exclusivo SUPERADMIN)
   // =========================================================================
@@ -179,6 +192,16 @@ export function createApiRouter(): Router {
       res.status(result.success ? 200 : result.status || 403).json(result);
     } catch (e: any) {
       res.status(500).json({ success: false, error: e?.message || 'Error creando cuenta' });
+    }
+  });
+
+  router.post('/admin/setMustChangePassword', requireRoles(SUPERADMIN_ROLES), async (req: Request, res: Response) => {
+    try {
+      const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
+      const result = await setMustChangePasswordHandler(req.body || {}, authHeader);
+      res.status(result.status).json(result);
+    } catch (e: any) {
+      res.status(500).json({ success: false, error: e?.message || 'Error actualizando política de contraseña' });
     }
   });
 
@@ -211,21 +234,19 @@ export function createApiRouter(): Router {
         return;
       }
 
-      const preferredName = 'puro-apure-pre-vendedor-2026-12-26.zip';
-      let targetFilename = preferredName;
-      const preferredPath = path.resolve(backupsDir, preferredName);
-      if (!fs.existsSync(preferredPath)) {
-        const zips = fs
-          .readdirSync(backupsDir)
-          .filter((name) => /^[a-zA-Z0-9._-]+\.zip$/.test(name))
-          .sort()
-          .reverse();
-        if (zips.length === 0) {
-          res.status(404).json({ success: false, error: 'RESPALDO_NO_ENCONTRADO: No hay archivos ZIP disponibles.' });
-          return;
-        }
-        targetFilename = zips[0];
+      const zips = fs
+        .readdirSync(backupsDir)
+        .filter((name) => /^[a-zA-Z0-9._-]+\.zip$/.test(name))
+        .map((name) => ({
+          name,
+          mtimeMs: fs.statSync(path.resolve(backupsDir, name)).mtimeMs,
+        }))
+        .sort((a, b) => b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name));
+      if (zips.length === 0) {
+        res.status(404).json({ success: false, error: 'RESPALDO_NO_ENCONTRADO: No hay archivos ZIP disponibles.' });
+        return;
       }
+      const targetFilename = zips[0].name;
 
       const resolvedPath = path.resolve(backupsDir, targetFilename);
       const safePrefix = backupsDir.endsWith(path.sep) ? backupsDir : backupsDir + path.sep;

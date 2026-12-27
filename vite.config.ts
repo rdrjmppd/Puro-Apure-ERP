@@ -126,6 +126,10 @@ export default defineConfig(() => {
       'process.env.NEXT_PUBLIC_FIREBASE_APP_ID': JSON.stringify(process.env.NEXT_PUBLIC_FIREBASE_APP_ID || ''),
       'process.env.NEXT_PUBLIC_FIREBASE_FIRESTORE_DATABASE_ID': JSON.stringify(process.env.NEXT_PUBLIC_FIREBASE_FIRESTORE_DATABASE_ID || ''),
     },
+    build: {
+      sourcemap: false,
+      target: 'es2020',
+    },
     server: {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify—file watching is disabled to prevent flickering during agent edits.

@@ -95,16 +95,37 @@ console.log('===================================================================
   const rules = [
     { name: 'VITE_GEMINI_API_KEY', re: /VITE_GEMINI_API_KEY/ },
     { name: 'GOOGLE_AQ_CREDENTIAL', re: /AQ\.[A-Za-z0-9_-]{20,}/ },
+    { name: 'GOOGLE_AIZASY_KEY', re: /AIzaSy[A-Za-z0-9_-]{30,}/ },
     { name: 'OPENAI_SK_KEY', re: /sk-[A-Za-z0-9]{20,}/ },
     { name: 'GITHUB_TOKEN', re: /gh[pousr]_[A-Za-z0-9]{20,}/ },
     { name: 'PRIVATE_KEY_PEM', re: /-----BEGIN [A-Z ]*PRIVATE KEY-----/ },
     { name: 'OLD_HARDCODED_FALLBACK', re: /puro-apure-erp-baileys-secret-key-2026-ar-group/ },
+    { name: 'HARDCODED_DEFAULT_PASSWORD_FALLBACK', re: /(?:reqBody\.password|password)\s*\|\|\s*['"`][^'"`]{4,}['"`]/ },
+    { name: 'EXPOSED_DEFAULT_PASSWORD_PLACEHOLDER', re: /placeholder=["'][^"']*\(por defecto\)["']/ },
+    { name: 'EXPOSED_PLAINTEXT_ADMIN_PIN_UI', re: /PIN:\s*\d{4,8}\b/ },
+    { name: 'CLIENT_SIDE_PIN_HASH_VERIFIER', re: /\b(?:verifyAdminPinSha256|VALID_PIN_HASHES)\b/ },
   ];
+
+  // Clave pública del SDK Web de Firebase (identificador de proyecto en navegador, no secreto privado).
+  // Cualquier OTRA clave AIzaSy... (por ejemplo una Gemini API key) en cualquier archivo sí dispara hallazgo.
+  let firebasePublicWebApiKey: string | null = null;
+  try {
+    const fbCfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    if (fs.existsSync(fbCfgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(fbCfgPath, 'utf8'));
+      if (typeof parsed?.apiKey === 'string' && /^AIzaSy[A-Za-z0-9_-]{30,}$/.test(parsed.apiKey)) {
+        firebasePublicWebApiKey = parsed.apiKey;
+      }
+    }
+  } catch {
+    firebasePublicWebApiKey = null;
+  }
 
   // Excepciones sintéticas de pruebas unitarias explícitas
   const syntheticAllowed = new Set([
     'tests/test-stress-crm-ocr-master.ts',
     'tests/test-security-secrets.ts',
+    'tests/test-credentials-and-pin.ts',
   ]);
 
   function walk(dir: string) {
@@ -128,7 +149,26 @@ console.log('===================================================================
         lines.forEach((line, idx) => {
           for (const r of rules) {
             if (r.re.test(line)) {
-              if (syntheticAllowed.has(rel) && (r.name === 'GOOGLE_AQ_CREDENTIAL' || r.name === 'VITE_GEMINI_API_KEY' || r.name === 'OLD_HARDCODED_FALLBACK')) {
+              if (
+                r.name === 'GOOGLE_AIZASY_KEY' &&
+                firebasePublicWebApiKey &&
+                (rel === 'firebase-applet-config.json' || rel.startsWith('dist/assets/'))
+              ) {
+                const matches = line.match(/AIzaSy[A-Za-z0-9_-]{30,}/g) || [];
+                if (matches.length > 0 && matches.every((m) => m === firebasePublicWebApiKey)) {
+                  continue;
+                }
+              }
+              if (
+                syntheticAllowed.has(rel) &&
+                (r.name === 'GOOGLE_AQ_CREDENTIAL' ||
+                  r.name === 'VITE_GEMINI_API_KEY' ||
+                  r.name === 'OLD_HARDCODED_FALLBACK' ||
+                  r.name === 'CLIENT_SIDE_PIN_HASH_VERIFIER' ||
+                  r.name === 'EXPOSED_PLAINTEXT_ADMIN_PIN_UI' ||
+                  r.name === 'HARDCODED_DEFAULT_PASSWORD_FALLBACK' ||
+                  r.name === 'EXPOSED_DEFAULT_PASSWORD_PLACEHOLDER')
+              ) {
                 continue;
               }
               findings.push(`${r.name} @ ${rel}:${idx + 1}`);
@@ -142,12 +182,23 @@ console.log('===================================================================
   walk(process.cwd());
   assert(
     findings.length === 0,
-    'Escaneo global de secretos en repo y dist/ limpio (0 hallazgos)',
+    'Escaneo global de secretos, contraseñas por defecto y PINes en repo y dist/ limpio (0 hallazgos)',
     findings.length === 0 ? '0 coincidencias reales en todo el árbol y dist/.' : findings.join('; ')
   );
 }
 
-// 5. Regresión: GOOGLE_APPLICATION_CREDENTIALS con JSON crudo no derriba el servidor ni filtra secretos
+// 5. .env.example declara ADMIN_PIN_HASH vacío (sin ningún valor)
+{
+  const envExample = fs.readFileSync(path.resolve(process.cwd(), '.env.example'), 'utf8');
+  const hasEmptyAdminPinHash = /^ADMIN_PIN_HASH=\s*$/m.test(envExample);
+  assert(
+    hasEmptyAdminPinHash,
+    '.env.example declara ADMIN_PIN_HASH vacío (sin secretos ni hashes)',
+    'Variable documentada para configuración externa en servidor.'
+  );
+}
+
+// 6. Regresión: GOOGLE_APPLICATION_CREDENTIALS con JSON crudo no derriba el servidor ni filtra secretos
 {
   const fakeEnv: NodeJS.ProcessEnv = {
     GOOGLE_APPLICATION_CREDENTIALS: '{"type":"service_account","project_id":"demo"}',
