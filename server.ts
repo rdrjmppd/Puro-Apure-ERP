@@ -10,7 +10,9 @@ import { createApiRouter } from './server/apiRouter';
 
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = '0.0.0.0';
-const IS_PRODUCTION = process.env.NODE_ENV === 'production';
+const IS_PRODUCTION =
+  process.env.NODE_ENV === 'production' ||
+  (typeof import.meta.url === 'string' && import.meta.url.endsWith('/dist/server.mjs'));
 
 export async function createServerApp(options?: {
   production?: boolean;
