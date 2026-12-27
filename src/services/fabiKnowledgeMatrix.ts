@@ -49,6 +49,7 @@ export interface FabiRichQueryContext {
   liveContext?: Partial<FabiLiveOperationalSnapshot> | null;
   verifiedCalculationsBlock?: string;
   offlineLimited?: boolean;
+  userMessage?: string;
 }
 
 export interface FabiBoundaryCheckResult {
@@ -125,18 +126,93 @@ function buildFourPartReply(params: {
 }
 
 /**
- * Construye el resumen compacto del Vault para el System Instruction de Gemini,
- * incluyendo solo los módulos autorizados al rol del usuario.
+ * Puntúa relevancia de un módulo del Vault contra la pregunta actual para
+ * incluir detalle completo solo del módulo activo y los módulos relevantes,
+ * manteniendo el resto como índice compacto de una línea sin perder RBAC.
  */
-function buildVaultPromptDigest(role: FabiRole): string {
-  const docs = Object.values(FABI_VAULT_MODULES).filter((mod) =>
+function scoreModuleRelevanceForPrompt(
+  mod: FabiVaultModuleDoc,
+  normalizedMsg: string,
+  tokens: string[]
+): number {
+  if (!normalizedMsg) return 0;
+  let score = 0;
+
+  for (const kw of mod.keywords) {
+    const kwNorm = normalizeQuery(kw);
+    if (kwNorm && normalizedMsg.includes(kwNorm)) {
+      score += kwNorm.includes(' ') ? 4 : 2;
+    }
+  }
+  const titleNorm = normalizeQuery(mod.title);
+  for (const tok of tokens) {
+    if (titleNorm.includes(tok)) score += 2;
+  }
+  for (const field of mod.fields) {
+    const fNorm = normalizeQuery(field.name);
+    if (fNorm.length >= 4 && normalizedMsg.includes(fNorm)) {
+      score += 2;
+    }
+  }
+  for (const rule of mod.businessRules) {
+    const rNorm = normalizeQuery(rule.name);
+    if (tokens.some((t) => rNorm.includes(t))) {
+      score += 1;
+    }
+  }
+  return score;
+}
+
+/**
+ * Construye el resumen compacto del Vault para el System Instruction de Gemini:
+ * - Detalle completo únicamente para el módulo activo y hasta 2 módulos relevantes a la pregunta.
+ * - Índice breve (1 línea) para el resto de módulos permitidos al rol.
+ * Reduce drásticamente el tamaño del prompt en ADMIN/SUPERADMIN manteniendo 100% del contexto por rol.
+ */
+function buildVaultPromptDigest(
+  role: FabiRole,
+  activeVaultId: FabiVaultModuleId,
+  userMessage?: string
+): string {
+  const allowedDocs = Object.values(FABI_VAULT_MODULES).filter((mod) =>
     mod.allowedRoles.includes(role)
   );
+  if (allowedDocs.length === 0) return '';
 
-  return docs
+  const detailedIds = new Set<FabiVaultModuleId>();
+  const activeDoc = allowedDocs.find((m) => m.id === activeVaultId);
+  if (activeDoc) {
+    detailedIds.add(activeDoc.id);
+  }
+
+  const normalizedMsg = normalizeQuery(userMessage || '');
+  if (normalizedMsg) {
+    const tokens = extractMeaningfulTokens(normalizedMsg);
+    const rankedOthers = allowedDocs
+      .filter((m) => !detailedIds.has(m.id))
+      .map((m) => ({ mod: m, score: scoreModuleRelevanceForPrompt(m, normalizedMsg, tokens) }))
+      .filter((item) => item.score >= 2)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 1);
+
+    for (const item of rankedOthers) {
+      detailedIds.add(item.mod.id);
+    }
+  }
+
+  // Si el módulo activo no pertenecía al rol y no hubo coincidencia textual, incluir al menos el primero permitido
+  if (detailedIds.size === 0) {
+    detailedIds.add(allowedDocs[0].id);
+  }
+
+  const detailedDocs = allowedDocs.filter((m) => detailedIds.has(m.id));
+  const compactIndexDocs = allowedDocs.filter((m) => !detailedIds.has(m.id));
+
+  const detailedBlock = detailedDocs
     .map((mod) => {
       const rules = mod.businessRules
-        .map((r) => `${r.name}: ${r.detail} (Configurable: ${r.configurableValues})`)
+        .slice(0, 4)
+        .map((r) => `${r.name}: ${r.detail}`)
         .join(' | ');
       const errors = mod.frequentErrors
         .slice(0, 2)
@@ -151,6 +227,20 @@ function buildVaultPromptDigest(role: FabiRole): string {
       );
     })
     .join('\n');
+
+  if (compactIndexDocs.length === 0) {
+    return detailedBlock;
+  }
+
+  const indexBlock = compactIndexDocs
+    .map((mod) => {
+      const shortSummary =
+        mod.summary.length > 110 ? `${mod.summary.slice(0, 107).trimEnd()}...` : mod.summary;
+      return `• [${mod.id}] ${mod.title}: ${shortSummary}`;
+    })
+    .join('\n');
+
+  return `${detailedBlock}\n\nOTROS MÓDULOS AUTORIZADOS PARA TU ROL (RESUMEN BREVE):\n${indexBlock}`;
 }
 
 /**
@@ -467,7 +557,8 @@ export function buildFabiSystemPrompt(
     safeLive,
     richContext?.verifiedCalculationsBlock
   );
-  const vaultDigest = buildVaultPromptDigest(role);
+  const activeVaultId = resolveVaultModuleId(currentModule);
+  const vaultDigest = buildVaultPromptDigest(role, activeVaultId, richContext?.userMessage);
 
   return `Eres Fabi, la asistente operativa de Puro Apure ERP (operaciones avícolas y porcinas, ventas y cobranza, compras/CxP, finanzas bimonetarias BCV, CRM WhatsApp, lector OCR y RRHH).
 

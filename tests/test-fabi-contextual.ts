@@ -16,10 +16,14 @@
 
 import {
   FABI_BACKEND_TIMEOUT_MS,
+  FABI_BACKUP_MODEL,
+  FABI_BACKUP_TIMEOUT_MS,
+  FABI_DIAGNOSTIC_TIMEOUT_MS,
   FABI_FAST_MODEL,
   FABI_FRONTEND_TIMEOUT_MS,
   FABI_MODEL_CATALOG_METADATA,
   FABI_PRIMARY_MODEL,
+  FABI_PRIMARY_TIMEOUT_MS,
   classifyGeminiApiKeyFormat,
   isValidGeminiApiKey,
   selectFabiModelsForQuery,
@@ -121,22 +125,27 @@ async function run() {
   console.log('===================================================================');
 
   // -------------------------------------------------------------------------
-  // 1. Catálogo oficial de modelos y tiempos de espera generosos
+  // 1. Catálogo oficial de modelos y timeouts acotados (12-15 s)
   // -------------------------------------------------------------------------
   {
     const shortRoute = selectFabiModelsForQuery('¿Y cuánto es eso en bolívares?');
     const longRoute = selectFabiModelsForQuery('Explícame por qué tengo facturas vencidas y cuál pagar primero');
     assert(
-      FABI_PRIMARY_MODEL === 'gemini-helium' &&
+      FABI_PRIMARY_MODEL === 'gemini-3.5-flash-lite' &&
+        FABI_BACKUP_MODEL === 'gemini-helium' &&
         FABI_FAST_MODEL === 'gemini-3.5-flash-lite' &&
-        shortRoute[0] === 'gemini-helium' &&
-        shortRoute[1] === 'gemini-3.5-flash-lite' &&
-        longRoute[0] === 'gemini-helium' &&
-        longRoute[1] === 'gemini-3.5-flash-lite' &&
-        FABI_BACKEND_TIMEOUT_MS >= 45_000 &&
-        FABI_FRONTEND_TIMEOUT_MS >= 55_000,
-      'gemini-helium siempre es motor principal (incluso en preguntas breves de seguimiento) con respaldo gemini-3.5-flash-lite y timeouts amplios',
-      `backendTimeout=${FABI_BACKEND_TIMEOUT_MS}ms, frontendTimeout=${FABI_FRONTEND_TIMEOUT_MS}ms`
+        shortRoute[0] === 'gemini-3.5-flash-lite' &&
+        shortRoute[1] === 'gemini-helium' &&
+        longRoute[0] === 'gemini-3.5-flash-lite' &&
+        longRoute[1] === 'gemini-helium' &&
+        FABI_PRIMARY_TIMEOUT_MS === 15_000 &&
+        FABI_BACKUP_TIMEOUT_MS >= 12_000 &&
+        FABI_BACKUP_TIMEOUT_MS <= 15_000 &&
+        FABI_DIAGNOSTIC_TIMEOUT_MS === 12_000 &&
+        FABI_BACKEND_TIMEOUT_MS === 15_000 &&
+        FABI_FRONTEND_TIMEOUT_MS === 35_000,
+      'gemini-3.5-flash-lite es motor principal interactivo (15 s) y gemini-helium respaldo analítico acotado (13 s)',
+      `primaryTimeout=${FABI_PRIMARY_TIMEOUT_MS}ms, backupTimeout=${FABI_BACKUP_TIMEOUT_MS}ms, frontendTimeout=${FABI_FRONTEND_TIMEOUT_MS}ms`
     );
 
     assert(
@@ -144,7 +153,7 @@ async function run() {
         (m) => m.verifiedDate === '2026-12-27' && m.sourceUrl === 'https://ai.google.dev/gemini-api/docs/models'
       ),
       'Catálogo de modelos cita documentación oficial ai.google.dev verificada el 2026-12-27',
-      FABI_MODEL_CATALOG_METADATA.map((m) => `${m.id} (${m.role}, thinking=${m.thinkingLevel})`).join(' | ')
+      FABI_MODEL_CATALOG_METADATA.map((m) => `${m.id} (${m.role}, thinking=${m.thinkingLevel}, timeout=${m.timeoutMs}ms)`).join(' | ')
     );
   }
 
@@ -267,7 +276,7 @@ async function run() {
       `steps=${steps.map((s) => s.type).join(' -> ')}`
     );
 
-    // 3A. Llamada principal -> gemini-helium con thinking_level: medium, sin temperature/top_p, store: false
+    // 3A. Llamada principal -> gemini-3.5-flash-lite con thinking_level: low, sin temperature/top_p, store: false
     clearFabiRateLimitForTest();
     const callsPrimary: CapturedGeminiCall[] = [];
     const primaryRes = await askGeminiAssistantHandler(
@@ -285,19 +294,19 @@ async function run() {
     );
     assert(
       primaryRes.mode === 'gemini_cloud' &&
-        primaryRes.modelUsed === 'gemini-helium' &&
+        primaryRes.modelUsed === 'gemini-3.5-flash-lite' &&
         callsPrimary.length === 1 &&
-        callsPrimary[0].generation_config.thinking_level === 'medium' &&
+        callsPrimary[0].generation_config.thinking_level === 'low' &&
         callsPrimary[0].generation_config.temperature === undefined &&
         callsPrimary[0].generation_config.top_p === undefined &&
         callsPrimary[0].store === false &&
         Boolean(primaryRes.reply?.includes('40701.06')) &&
         Boolean(primaryRes.reply?.includes('turnos_previos=2')),
-      'Turno de seguimiento usa gemini-helium (thinking=medium, sin temperature/top_p) con historial y cifra BCV verificada',
+      'Turno de seguimiento usa gemini-3.5-flash-lite (thinking=low, sin temperature/top_p) con historial y cifra BCV verificada',
       primaryRes.reply || ''
     );
 
-    // 3B. Si gemini-helium falla, respalda con gemini-3.5-flash-lite
+    // 3B. Si gemini-3.5-flash-lite falla, respalda con gemini-helium (analítico acotado)
     clearFabiRateLimitForTest();
     const callsBackup: CapturedGeminiCall[] = [];
     const backupRes = await askGeminiAssistantHandler(
@@ -309,16 +318,16 @@ async function run() {
         currentModule: 'VENTAS_COBRANZA',
         liveContext: fullLiveSnapshot,
       },
-      { createAiClient: createContextualGeminiMock(callsBackup, new Set(['gemini-helium'])) }
+      { createAiClient: createContextualGeminiMock(callsBackup, new Set(['gemini-3.5-flash-lite'])) }
     );
     assert(
       backupRes.mode === 'gemini_cloud' &&
-        backupRes.modelUsed === 'gemini-3.5-flash-lite' &&
+        backupRes.modelUsed === 'gemini-helium' &&
         callsBackup.length === 2 &&
-        callsBackup[0].model === 'gemini-helium' &&
-        callsBackup[1].model === 'gemini-3.5-flash-lite' &&
+        callsBackup[0].model === 'gemini-3.5-flash-lite' &&
+        callsBackup[1].model === 'gemini-helium' &&
         Boolean(backupRes.reply?.includes('Distribuidora Los Llanos')),
-      'Si gemini-helium falla, respalda automáticamente con gemini-3.5-flash-lite conservando el contexto vivo',
+      'Si gemini-3.5-flash-lite falla, respalda automáticamente con gemini-helium conservando el contexto vivo',
       `modelosIntentados=${callsBackup.map((c) => c.model).join(' -> ')}`
     );
 
@@ -334,7 +343,7 @@ async function run() {
         currentModule: 'VENTAS_COBRANZA',
         liveContext: fullLiveSnapshot,
       },
-      { createAiClient: createContextualGeminiMock(callsBothFail, new Set(['gemini-helium', 'gemini-3.5-flash-lite'])) }
+      { createAiClient: createContextualGeminiMock(callsBothFail, new Set(['gemini-3.5-flash-lite', 'gemini-helium'])) }
     );
     assert(
       fallbackRes.mode === 'local_fallback' &&
@@ -368,7 +377,7 @@ async function run() {
     {
       role: 'VENDEDOR', module: 'VENTAS_COBRANZA', name: 'Pedro', uid: 'v1',
       question: '¿Cuánto tengo pendiente por cobrar hoy?',
-      mustContain: ['750.25', 'gemini-helium'], mustNotContain: ['FAC-778', 'Galpón Norte'],
+      mustContain: ['750.25', 'gemini-3.5-flash-lite'], mustNotContain: ['FAC-778', 'Galpón Norte'],
     },
     {
       role: 'VENDEDOR', module: 'VENTAS_COBRANZA', name: 'Pedro', uid: 'v1',
@@ -385,7 +394,7 @@ async function run() {
     {
       role: 'VENDEDOR', module: 'VENTAS_COBRANZA', name: 'Pedro', uid: 'v1',
       question: '¿Qué pasa si registro un cobro en finca sin señal?',
-      mustContain: ['gemini-helium', 'rol=VENDEDOR'],
+      mustContain: ['gemini-3.5-flash-lite', 'rol=VENDEDOR'],
     },
     {
       role: 'VENDEDOR', module: 'VENTAS_COBRANZA', name: 'Pedro', uid: 'v1',
@@ -402,7 +411,7 @@ async function run() {
     {
       role: 'OBRERO', module: 'INVENTARIOS', name: 'Luis', uid: 'o1',
       question: '¿Cómo van mis lotes activos hoy?',
-      mustContain: ['Galpón Norte Cobb', 'gemini-helium'], mustNotContain: ['FAC-778', '4120.75'],
+      mustContain: ['Galpón Norte Cobb', 'gemini-3.5-flash-lite'], mustNotContain: ['FAC-778', '4120.75'],
     },
     {
       role: 'OBRERO', module: 'INVENTARIOS', name: 'Luis', uid: 'o1',
@@ -413,12 +422,12 @@ async function run() {
     {
       role: 'OBRERO', module: 'INVENTARIOS', name: 'Luis', uid: 'o1',
       question: '¿Qué insumo está en alerta roja en el almacén?',
-      mustContain: ['rol=OBRERO', 'gemini-helium'], mustNotContain: ['Distribuidora Los Llanos'],
+      mustContain: ['rol=OBRERO', 'gemini-3.5-flash-lite'], mustNotContain: ['Distribuidora Los Llanos'],
     },
     {
       role: 'OBRERO', module: 'INVENTARIOS', name: 'Luis', uid: 'o1',
       question: '¿Cómo descuento la merma si peso hoy los cerdos?',
-      mustContain: ['rol=OBRERO', 'gemini-helium'],
+      mustContain: ['rol=OBRERO', 'gemini-3.5-flash-lite'],
     },
     {
       role: 'OBRERO', module: 'INVENTARIOS', name: 'Luis', uid: 'o1',
@@ -435,7 +444,7 @@ async function run() {
     {
       role: 'ADMIN', module: 'COMPRAS_CXP', name: 'María', uid: 'a1',
       question: '¿Cuál es mi factura de proveedor más urgente por vencer o vencida?',
-      mustContain: ['FAC-778', 'gemini-helium'],
+      mustContain: ['FAC-778', 'gemini-3.5-flash-lite'],
     },
     {
       role: 'ADMIN', module: 'COMPRAS_CXP', name: 'María', uid: 'a1',
@@ -446,29 +455,29 @@ async function run() {
     {
       role: 'ADMIN', module: 'FINANZAS', name: 'María', uid: 'a1',
       question: '¿Cuál es nuestra brecha entre cuentas por cobrar abiertas y CxP vencidas?',
-      mustContain: ['rol=ADMIN', 'gemini-helium'],
+      mustContain: ['rol=ADMIN', 'gemini-3.5-flash-lite'],
     },
     {
       role: 'ADMIN', module: 'OCR', name: 'María', uid: 'a1',
       question: '¿Por qué un comprobante borroso no se aprueba solo en la bandeja OCR?',
-      mustContain: ['rol=ADMIN', 'gemini-helium'],
+      mustContain: ['rol=ADMIN', 'gemini-3.5-flash-lite'],
     },
     {
       role: 'ADMIN', module: 'CRM', name: 'María', uid: 'a1',
       question: '¿Cómo reconecto la línea de WhatsApp de cobranzas si caducó el QR?',
-      mustContain: ['rol=ADMIN', 'gemini-helium'],
+      mustContain: ['rol=ADMIN', 'gemini-3.5-flash-lite'],
     },
     {
       role: 'ADMIN', module: 'RRHH', name: 'María', uid: 'a1',
       question: '¿Cómo afecta la tasa BCV de hoy al pago de la nómina quincenal?',
-      mustContain: ['54.25', 'gemini-helium'],
+      mustContain: ['54.25', 'gemini-3.5-flash-lite'],
     },
 
     // SUPERADMIN (6 preguntas: gobernanza, esquemas, respaldo, auditoría global, seguimiento y seguridad)
     {
       role: 'SUPERADMIN', module: 'GOBERNANZA', name: 'Ruben', uid: 's1',
       question: '¿Cómo creo un nuevo VENDEDOR con contraseña segura obligatoria?',
-      mustContain: ['rol=SUPERADMIN', 'gemini-helium'],
+      mustContain: ['rol=SUPERADMIN', 'gemini-3.5-flash-lite'],
     },
     {
       role: 'SUPERADMIN', module: 'GOBERNANZA', name: 'Ruben', uid: 's1',
@@ -489,7 +498,7 @@ async function run() {
     {
       role: 'SUPERADMIN', module: 'GOBERNANZA', name: 'Ruben', uid: 's1',
       question: '¿Cómo descargo el respaldo ZIP del proyecto antes de cambios?',
-      mustContain: ['rol=SUPERADMIN', 'gemini-helium'],
+      mustContain: ['rol=SUPERADMIN', 'gemini-3.5-flash-lite'],
     },
     {
       role: 'SUPERADMIN', module: 'GOBERNANZA', name: 'Ruben', uid: 's1',
@@ -501,7 +510,7 @@ async function run() {
     {
       role: 'USUARIO', module: 'PANEL_CONTROL', name: 'Invitado', uid: 'u1',
       question: '¿Qué permisos tiene mi cuenta actualmente?',
-      mustContain: ['rol=USUARIO', 'gemini-helium'], mustNotContain: ['FAC-778', 'Galpón Norte', 'Distribuidora Los Llanos'],
+      mustContain: ['rol=USUARIO', 'gemini-3.5-flash-lite'], mustNotContain: ['FAC-778', 'Galpón Norte', 'Distribuidora Los Llanos'],
     },
     {
       role: 'USUARIO', module: 'PANEL_CONTROL', name: 'Invitado', uid: 'u1',
@@ -517,7 +526,7 @@ async function run() {
     {
       role: 'USUARIO', module: 'PANEL_CONTROL', name: 'Invitado', uid: 'u1',
       question: '¿Cómo cambio el tema a modo oscuro?',
-      mustContain: ['rol=USUARIO', 'gemini-helium'],
+      mustContain: ['rol=USUARIO', 'gemini-3.5-flash-lite'],
     },
     {
       role: 'USUARIO', module: 'PANEL_CONTROL', name: 'Invitado', uid: 'u1',
@@ -676,6 +685,53 @@ async function run() {
       r.success && r.mode === 'gemini_cloud' && r.modelUsed === FABI_PRIMARY_MODEL && callLog.length === 1,
       `[USO REAL ${item.role}] Responde desde Gemini (${FABI_PRIMARY_MODEL}) sin falso desvío: "${item.q}"`,
       `mode=${r.mode}, model=${r.modelUsed}`
+    );
+  }
+
+  // Sonda /diagnostico en vivo contra Gemini (nunca interceptada en local sin probar Gemini)
+  {
+    const diagCallsOk: CapturedGeminiCall[] = [];
+    const diagOk = await askGeminiAssistantHandler(
+      {
+        userMessage: '/diagnostico',
+        userRole: 'SUPERADMIN',
+        userName: 'Ruben',
+        userUid: 'diag_ok_1',
+        currentModule: 'PANEL_CONTROL',
+        liveContext: fullLiveSnapshot,
+      },
+      { createAiClient: createContextualGeminiMock(diagCallsOk) }
+    );
+    assert(
+      diagOk.success === true &&
+        diagOk.mode === 'gemini_cloud' &&
+        diagOk.modelUsed === 'gemini-3.5-flash-lite' &&
+        diagCallsOk.length === 1 &&
+        typeof diagOk.latencyMs === 'number' &&
+        diagOk.debugError === undefined,
+      '/diagnostico prueba Gemini en vivo y reporta mode=gemini_cloud, modelUsed y latencyMs sin revelar claves',
+      `mode=${diagOk.mode}, modelUsed=${diagOk.modelUsed}, keyFormat=${diagOk.keyFormat}, latencyMs=${diagOk.latencyMs}`
+    );
+
+    const diagCallsFail: CapturedGeminiCall[] = [];
+    const diagFail = await askGeminiAssistantHandler(
+      {
+        userMessage: '/diagnostico',
+        userRole: 'SUPERADMIN',
+        userName: 'Ruben',
+        userUid: 'diag_fail_1',
+        currentModule: 'PANEL_CONTROL',
+        liveContext: fullLiveSnapshot,
+      },
+      { createAiClient: createContextualGeminiMock(diagCallsFail, new Set(['gemini-3.5-flash-lite', 'gemini-helium'])) }
+    );
+    assert(
+      diagFail.success === true &&
+        diagFail.mode === 'local_fallback' &&
+        diagCallsFail.length === 2 &&
+        Boolean(diagFail.debugError && diagFail.debugError.includes('503')),
+      '/diagnostico reporta debugError explícito cuando la sonda Gemini falla en ambos modelos',
+      `mode=${diagFail.mode}, debugError=${diagFail.debugError}`
     );
   }
 

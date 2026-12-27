@@ -418,7 +418,14 @@ export const FloatingAIAssistant: React.FC<FloatingAIAssistantProps> = ({
       const runDiag = async () => {
         let serverStatus = 'No probado';
         let serverLatency = 0;
-        let serverMode = 'Desconocido';
+        let diagMode = 'desconocido';
+        let diagModelUsed = 'ninguno';
+        let diagDebugError = 'ninguno';
+        let diagKeyFormat = 'no reportado';
+        let diagSummary = '';
+
+        const diagController = new AbortController();
+        const diagTimeoutId = setTimeout(() => diagController.abort(), 30_000);
 
         try {
           const t0 = performance.now();
@@ -440,21 +447,31 @@ export const FloatingAIAssistant: React.FC<FloatingAIAssistantProps> = ({
               currentActivity,
               liveContext,
             }),
+            signal: diagController.signal,
           });
+          clearTimeout(diagTimeoutId);
           serverLatency = Math.round(performance.now() - t0);
           if (testRes.ok) {
             const data = await testRes.json();
             serverStatus = `HTTP ${testRes.status} OK`;
-            if (data.mode === 'gemini_cloud') {
-              serverMode = `Gemini Cloud Activo (${data.modelUsed || 'gemini-helium'})`;
-            } else {
-              serverMode = `Vault Local Activo (${data.debugError || 'Modo determinista / sin cuota externa'})`;
-            }
+            diagMode = data.mode || 'desconocido';
+            diagModelUsed = data.modelUsed || 'ninguno';
+            diagDebugError = data.debugError || 'ninguno';
+            diagKeyFormat = data.keyFormat || 'no reportado';
+            diagSummary =
+              data.mode === 'gemini_cloud'
+                ? `🟢 Gemini Cloud en vivo (${diagModelUsed})`
+                : `🟡 Respaldo local activo (${diagDebugError})`;
           } else {
             serverStatus = `HTTP ${testRes.status} ${testRes.statusText}`;
+            diagDebugError = `HTTP_${testRes.status}`;
+            diagSummary = `🔴 Error HTTP en servidor (${testRes.status})`;
           }
         } catch (e: any) {
-          serverStatus = `Error de red (${e.message})`;
+          clearTimeout(diagTimeoutId);
+          serverStatus = e?.name === 'AbortError' ? 'Timeout cliente (30 s)' : `Error de red (${e.message})`;
+          diagDebugError = e?.name === 'AbortError' ? 'CLIENT_ABORT_TIMEOUT' : e?.message || 'NETWORK_ERROR';
+          diagSummary = `🔴 Sin respuesta del servidor`;
         }
 
         const localProbe = generateFabiLocalResponse({
@@ -466,7 +483,7 @@ export const FloatingAIAssistant: React.FC<FloatingAIAssistantProps> = ({
           liveContext,
         });
 
-        const report = `📋 **INFORME DE DIAGNÓSTICO FORENSE — ASISTENTE FABI**
+        const report = `📋 **INFORME DE DIAGNÓSTICO EN VIVO — ASISTENTE FABI**
 Fecha: ${new Date().toLocaleString()}
 --------------------------------------------------
 **1. Sesión y Contexto:**
@@ -475,12 +492,16 @@ Fecha: ${new Date().toLocaleString()}
 • Módulo actual: \`${effectiveModule}\` (${currentMeta.label})
 • Lotes activos en contexto: ${liveContext.activeBatches?.length ?? 0} | Cola offline: ${liveContext.pendingOfflineMutations}
 
-**2. Canal Servidor (/api/askGeminiAssistant):**
-• Estado: ${serverStatus} (${serverLatency} ms)
-• Motor: ${serverMode}
-• Modelos configurados: \`gemini-helium\` (principal) / \`gemini-3.5-flash-lite\` (rápido y respaldo)
+**2. Sonda Gemini en Vivo (/api/askGeminiAssistant):**
+• Estado HTTP: ${serverStatus} (${serverLatency} ms)
+• Resultado: ${diagSummary}
+• mode: \`${diagMode}\`
+• modelUsed: \`${diagModelUsed}\`
+• debugError: \`${diagDebugError}\`
+• Formato clave servidor: \`${diagKeyFormat}\` (clave protegida, nunca expuesta)
+• Modelos configurados: \`gemini-3.5-flash-lite\` (principal interactivo, 15 s) / \`gemini-helium\` (respaldo analítico, 13 s)
 
-**3. Vault Local (${FABI_VAULT_VERSION}):**
+**3. Vault Local de Respaldo (${FABI_VAULT_VERSION}):**
 • Prueba contextual: ${localProbe.length > 40 ? '🟢 PASÓ (Personalizada)' : '🔴 FALLÓ'}
 • Aislamiento RBAC por rol: 🟢 Activo`;
 
@@ -548,7 +569,7 @@ Fecha: ${new Date().toLocaleString()}
     const controller = new AbortController();
     const timeoutId = setTimeout(() => {
       controller.abort();
-    }, 55_000);
+    }, 35_000);
 
     try {
       // Enviar hasta 10 turnos previos de la conversación (excluyendo el mensaje actual recién agregado)

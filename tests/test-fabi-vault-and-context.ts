@@ -33,9 +33,12 @@ import {
 } from '../src/services/fabiKnowledgeMatrix';
 import { generateFabiLocalResponse } from '../src/services/fabiOfflineEngine';
 import {
+  FABI_BACKUP_MODEL,
+  FABI_BACKUP_TIMEOUT_MS,
   FABI_FAST_MODEL,
   FABI_MODEL_CATALOG_METADATA,
   FABI_PRIMARY_MODEL,
+  FABI_PRIMARY_TIMEOUT_MS,
   isValidGeminiApiKey,
   selectFabiModelsForQuery,
 } from '../server/geminiConfig';
@@ -475,8 +478,15 @@ async function runSuite() {
   // 5. CATÁLOGO DE MODELOS GEMINI Y VALIDACIÓN DE CLAVES
   // =========================================================================
   console.log('\n--- [5] Catálogo Oficial Gemini y Validación de Claves ---');
-  assert(FABI_PRIMARY_MODEL === 'gemini-helium', 'Modelo principal verificado es gemini-helium');
-  assert(FABI_FAST_MODEL === 'gemini-3.5-flash-lite', 'Modelo rápido/respaldo verificado es gemini-3.5-flash-lite');
+  assert(FABI_PRIMARY_MODEL === 'gemini-3.5-flash-lite', 'Modelo interactivo principal verificado es gemini-3.5-flash-lite');
+  assert(FABI_BACKUP_MODEL === 'gemini-helium', 'Modelo analítico de respaldo verificado es gemini-helium');
+  assert(FABI_FAST_MODEL === 'gemini-3.5-flash-lite', 'Alias FABI_FAST_MODEL apunta a gemini-3.5-flash-lite');
+  assert(
+    FABI_PRIMARY_TIMEOUT_MS === 15_000 &&
+      FABI_BACKUP_TIMEOUT_MS >= 12_000 &&
+      FABI_BACKUP_TIMEOUT_MS <= 15_000,
+    'Timeouts acotados de servidor verificados entre 12 y 15 segundos'
+  );
   assert(
     FABI_MODEL_CATALOG_METADATA.length === 2 &&
       FABI_MODEL_CATALOG_METADATA.every(
@@ -501,12 +511,26 @@ async function runSuite() {
   const complexRoute = selectFabiModelsForQuery('¿Por qué sale error de conflicto al conciliar una factura vencida?');
   const simpleRoute = selectFabiModelsForQuery('¿Y cuánto es eso en bolívares?');
   assert(
-    complexRoute[0] === 'gemini-helium' && complexRoute[1] === 'gemini-3.5-flash-lite',
-    'Consultas complejas/diagnósticas priorizan gemini-helium con respaldo gemini-3.5-flash-lite'
+    complexRoute[0] === 'gemini-3.5-flash-lite' && complexRoute[1] === 'gemini-helium',
+    'Consultas complejas priorizan gemini-3.5-flash-lite interactivo con respaldo analítico gemini-helium'
   );
   assert(
-    simpleRoute[0] === 'gemini-helium' && simpleRoute[1] === 'gemini-3.5-flash-lite',
-    'Consultas breves de seguimiento también priorizan gemini-helium con respaldo gemini-3.5-flash-lite'
+    simpleRoute[0] === 'gemini-3.5-flash-lite' && simpleRoute[1] === 'gemini-helium',
+    'Consultas breves de seguimiento priorizan gemini-3.5-flash-lite con respaldo analítico gemini-helium'
+  );
+
+  const superAdminCompactPrompt = buildFabiSystemPrompt('SUPERADMIN', 'PANEL_CONTROL', {
+    userContext: buildUserContext('SUPERADMIN', 'Ruben'),
+    screenContext: buildScreenContext('PANEL_CONTROL', '/panel', 'Consultando ventas'),
+    liveContext: richFullSnapshot,
+    userMessage: '¿Cómo veo las ventas de hoy?',
+  });
+  assert(
+    superAdminCompactPrompt.length < 9500 &&
+      superAdminCompactPrompt.includes('[DASHBOARD]') &&
+      superAdminCompactPrompt.includes('[VENTAS_COBRANZA]') &&
+      superAdminCompactPrompt.includes('OTROS MÓDULOS AUTORIZADOS PARA TU ROL'),
+    `Prompt compactado de SUPERADMIN < 9500 chars (${superAdminCompactPrompt.length} chars) con módulo activo + relevante + índice`
   );
 
   console.log('\n======================================================================');

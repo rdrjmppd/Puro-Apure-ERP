@@ -9,20 +9,27 @@
  * ============================================================================
  */
 
-export const FABI_PRIMARY_MODEL = 'gemini-helium' as const;
-export const FABI_FAST_MODEL = 'gemini-3.5-flash-lite' as const;
+export const FABI_PRIMARY_MODEL = 'gemini-3.5-flash-lite' as const;
+export const FABI_BACKUP_MODEL = 'gemini-helium' as const;
+/** Alias mantenido por compatibilidad con imports existentes; apunta al modelo interactivo principal. */
+export const FABI_FAST_MODEL = FABI_PRIMARY_MODEL;
 
-export const FABI_BACKEND_TIMEOUT_MS = 45_000;
-export const FABI_FRONTEND_TIMEOUT_MS = 55_000;
+/** Timeouts acotados por intento en servidor (12–15 s) para evitar bloqueos de Cloud Run / cliente. */
+export const FABI_PRIMARY_TIMEOUT_MS = 15_000;
+export const FABI_BACKUP_TIMEOUT_MS = 13_000;
+export const FABI_DIAGNOSTIC_TIMEOUT_MS = 12_000;
+export const FABI_BACKEND_TIMEOUT_MS = FABI_PRIMARY_TIMEOUT_MS;
+export const FABI_FRONTEND_TIMEOUT_MS = 35_000;
 
-export type FabiVerifiedModelId = typeof FABI_PRIMARY_MODEL | typeof FABI_FAST_MODEL;
+export type FabiVerifiedModelId = typeof FABI_PRIMARY_MODEL | typeof FABI_BACKUP_MODEL;
 
 export interface FabiModelMetadata {
   id: FabiVerifiedModelId;
   tier: 'free_verified';
-  role: 'primary' | 'fast_backup';
+  role: 'primary_interactive' | 'analytical_backup';
   status: 'active';
   thinkingLevel: 'medium' | 'low' | 'minimal';
+  timeoutMs: number;
   sourceUrl: string;
   verifiedDate: string;
   notes: string;
@@ -32,24 +39,26 @@ export const FABI_MODEL_CATALOG_METADATA: readonly FabiModelMetadata[] = [
   {
     id: FABI_PRIMARY_MODEL,
     tier: 'free_verified',
-    role: 'primary',
+    role: 'primary_interactive',
     status: 'active',
-    thinkingLevel: 'medium',
+    thinkingLevel: 'low',
+    timeoutMs: FABI_PRIMARY_TIMEOUT_MS,
     sourceUrl: 'https://ai.google.dev/gemini-api/docs/models',
     verifiedDate: '2026-12-27',
     notes:
-      'Modelo principal activo de nivel gratuito (ventana 1M tokens) para respuestas contextuales, seguimiento multi-turno y análisis preciso con datos reales del ERP.',
+      'Modelo interactivo principal de nivel gratuito: baja latencia (~1-2 s) para respuestas contextuales, seguimiento multi-turno y lectura de cifras verificadas del ERP.',
   },
   {
-    id: FABI_FAST_MODEL,
+    id: FABI_BACKUP_MODEL,
     tier: 'free_verified',
-    role: 'fast_backup',
+    role: 'analytical_backup',
     status: 'active',
-    thinkingLevel: 'minimal',
+    thinkingLevel: 'low',
+    timeoutMs: FABI_BACKUP_TIMEOUT_MS,
     sourceUrl: 'https://ai.google.dev/gemini-api/docs/models',
     verifiedDate: '2026-12-27',
     notes:
-      'Modelo rápido de respaldo automático de nivel gratuito ante indisponibilidad o cuota del modelo principal.',
+      'Modelo analítico de respaldo automático de nivel gratuito con timeout acotado (13 s) ante indisponibilidad o cuota del modelo principal.',
   },
 ] as const;
 
@@ -92,16 +101,16 @@ export function isValidGeminiApiKey(rawKey?: string): boolean {
  */
 export const FABI_CANDIDATE_MODELS: readonly FabiVerifiedModelId[] = [
   FABI_PRIMARY_MODEL,
-  FABI_FAST_MODEL,
+  FABI_BACKUP_MODEL,
 ] as const;
 
 /**
- * Prioriza coherencia y lectura contextual sobre velocidad:
- * SIEMPRE intenta primero gemini-helium (principal) y deja gemini-3.5-flash-lite
- * estrictamente como respaldo automático.
+ * Prioriza disponibilidad interactiva y baja latencia en producción:
+ * SIEMPRE intenta primero gemini-3.5-flash-lite (principal interactivo, timeout 15 s)
+ * y reserva gemini-helium estrictamente como respaldo analítico (timeout acotado 13 s).
  */
 export function selectFabiModelsForQuery(_userMessage?: string): FabiVerifiedModelId[] {
-  return [FABI_PRIMARY_MODEL, FABI_FAST_MODEL];
+  return [FABI_PRIMARY_MODEL, FABI_BACKUP_MODEL];
 }
 
 /**
@@ -109,7 +118,7 @@ export function selectFabiModelsForQuery(_userMessage?: string): FabiVerifiedMod
  */
 export const OCR_VISION_CANDIDATE_MODELS: readonly FabiVerifiedModelId[] = [
   FABI_PRIMARY_MODEL,
-  FABI_FAST_MODEL,
+  FABI_BACKUP_MODEL,
 ] as const;
 
 export const GEMINI_HTTP_OPTIONS = {

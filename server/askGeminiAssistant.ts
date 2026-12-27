@@ -7,10 +7,11 @@
  * - Sanitización obligatoria en servidor del contexto vivo según rol del JWT.
  * - Cálculos monetarios deterministas pre-verificados con centsRound en servidor.
  * - Historial conversacional multi-turno estructurado (hasta 10 turnos, store: false).
- * - Motor principal verificado: gemini-helium (thinking_level: 'medium');
- *   respaldo rápido verificado: gemini-3.5-flash-lite (thinking_level: 'minimal').
+ * - Motor interactivo principal verificado: gemini-3.5-flash-lite (thinking_level: 'low', timeout 15 s);
+ *   respaldo analítico verificado: gemini-helium (thinking_level: 'low', timeout acotado 13 s).
  * - Matriz local (queryFabiKnowledgeMatrix) utilizada ÚNICAMENTE como respaldo
  *   cuando Gemini no está disponible, falla o el usuario está sin conexión.
+ * - Comando /diagnostico ejecuta sonda real en vivo contra Gemini sin revelar claves.
  * ============================================================================
  */
 
@@ -30,8 +31,10 @@ import {
   sanitizeLiveContextByRole,
 } from '../src/services/fabiContextBuilder';
 import {
-  FABI_BACKEND_TIMEOUT_MS,
+  FABI_BACKUP_TIMEOUT_MS,
+  FABI_DIAGNOSTIC_TIMEOUT_MS,
   FABI_PRIMARY_MODEL,
+  FABI_PRIMARY_TIMEOUT_MS,
   GEMINI_HTTP_OPTIONS,
   classifyGeminiApiKeyFormat,
   isValidGeminiApiKey,
@@ -63,6 +66,8 @@ export interface AskGeminiAssistantResponse {
   mode?: 'gemini_cloud' | 'local_fallback';
   modelUsed?: string;
   debugError?: string;
+  keyFormat?: string;
+  latencyMs?: number;
 }
 
 export interface FabiStructuredStep {
@@ -261,15 +266,92 @@ export async function askGeminiAssistantHandler(
     };
   }
 
-  // 2. Comando de autodiagnóstico interno (resuelto en local sin consumir cuota)
+  // 2. Comando de autodiagnóstico: sonda EN VIVO real contra Gemini (sin revelar claves)
   if (
     cleanMessage.toLowerCase() === '/diagnostico' ||
     cleanMessage.toLowerCase() === 'diagnostico'
   ) {
+    const probeStartedAt = Date.now();
+    const probeApiKey = (process.env.GEMINI_API_KEY || '').trim();
+    const keyFormat = classifyGeminiApiKeyFormat(probeApiKey);
+
+    if (!deps?.createAiClient && !isValidGeminiApiKey(probeApiKey)) {
+      const diagCode =
+        keyFormat === 'missing'
+          ? 'GEMINI_API_KEY_MISSING'
+          : `GEMINI_API_KEY_INVALID_FORMAT(${keyFormat})`;
+      return {
+        success: true,
+        reply: `Sonda Gemini en vivo omitida: ${diagCode}.`,
+        mode: 'local_fallback',
+        keyFormat,
+        latencyMs: Date.now() - probeStartedAt,
+        debugError: diagCode,
+      };
+    }
+
+    const ai = deps?.createAiClient
+      ? deps.createAiClient(probeApiKey)
+      : new GoogleGenAI({
+          apiKey: probeApiKey,
+          httpOptions: GEMINI_HTTP_OPTIONS,
+        });
+
+    const probeModels = selectFabiModelsForQuery();
+    const probeTimeoutMs = deps?.timeoutMs ?? FABI_DIAGNOSTIC_TIMEOUT_MS;
+    let probeLastErr: unknown = null;
+    let probeUsedModel = '';
+
+    for (const modelName of probeModels) {
+      let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const probePromise = ai.interactions.create({
+          model: modelName,
+          input: 'Responde únicamente: OK',
+          system_instruction: 'Sonda técnica breve de conectividad. Responde exactamente OK.',
+          generation_config: {
+            thinking_level: 'minimal',
+          },
+          store: false,
+        });
+        const timeoutPromise = new Promise<never>((_, reject) => {
+          timeoutHandle = setTimeout(() => reject(new Error('GEMINI_API_TIMEOUT')), probeTimeoutMs);
+        });
+        const interaction = await Promise.race([probePromise, timeoutPromise]);
+        const text = extractInteractionText(interaction);
+        if (text) {
+          probeUsedModel = modelName;
+          probeLastErr = null;
+          break;
+        }
+        probeLastErr = new Error('EMPTY_GEMINI_RESPONSE');
+      } catch (err: any) {
+        probeLastErr = err;
+      } finally {
+        if (timeoutHandle) clearTimeout(timeoutHandle);
+      }
+    }
+
+    const probeLatencyMs = Date.now() - probeStartedAt;
+    if (probeUsedModel && !probeLastErr) {
+      return {
+        success: true,
+        reply: `Sonda Gemini en vivo OK: modelo ${probeUsedModel} respondió en ${probeLatencyMs} ms (formato de clave: ${keyFormat}).`,
+        mode: 'gemini_cloud',
+        modelUsed: probeUsedModel,
+        keyFormat,
+        latencyMs: probeLatencyMs,
+      };
+    }
+
+    const sanitizedProbeErr = summarizeGeminiError(probeLastErr || new Error('EMPTY_GEMINI_RESPONSE'));
     return {
       success: true,
-      reply: runLocalFallback(false),
+      reply: `Sonda Gemini en vivo fallida (${sanitizedProbeErr}) tras ${probeLatencyMs} ms. Respaldo local disponible.`,
       mode: 'local_fallback',
+      keyFormat,
+      latencyMs: probeLatencyMs,
+      debugError: sanitizedProbeErr,
     };
   }
 
@@ -280,6 +362,7 @@ export async function askGeminiAssistantHandler(
       success: true,
       reply: runLocalFallback(true),
       mode: 'local_fallback',
+      debugError: 'RATE_LIMIT_EXCEEDED',
     };
   }
 
@@ -289,13 +372,14 @@ export async function askGeminiAssistantHandler(
       success: true,
       reply: runLocalFallback(true),
       mode: 'local_fallback',
+      debugError: 'QUOTA_CIRCUIT_BREAKER_OPEN',
     };
   }
 
   // 5. Verificación de GEMINI_API_KEY (acepta AIzaSy, AQ. y centinela proxy de AI Studio)
   const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  const keyFormat = classifyGeminiApiKeyFormat(apiKey);
   if (!deps?.createAiClient && !isValidGeminiApiKey(apiKey)) {
-    const keyFormat = classifyGeminiApiKeyFormat(apiKey);
     const diagCode =
       keyFormat === 'missing'
         ? 'GEMINI_API_KEY_MISSING'
@@ -305,10 +389,12 @@ export async function askGeminiAssistantHandler(
       success: true,
       reply: runLocalFallback(false),
       mode: 'local_fallback',
+      keyFormat,
       debugError: diagCode,
     };
   }
 
+  const startedAt = Date.now();
   try {
     const ai = deps?.createAiClient
       ? deps.createAiClient(apiKey)
@@ -322,11 +408,11 @@ export async function askGeminiAssistantHandler(
       screenContext,
       liveContext: safeLive,
       verifiedCalculationsBlock,
+      userMessage: cleanMessage,
     });
 
     const interactionInput = buildStructuredConversationSteps(cleanMessage, chatHistory);
     const candidateModels = selectFabiModelsForQuery(cleanMessage);
-    const effectiveTimeoutMs = deps?.timeoutMs ?? FABI_BACKEND_TIMEOUT_MS;
 
     let lastErr: unknown = null;
     let responseText = '';
@@ -334,22 +420,25 @@ export async function askGeminiAssistantHandler(
 
     for (const modelName of candidateModels) {
       let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+      const modelTimeoutMs =
+        deps?.timeoutMs ??
+        (modelName === FABI_PRIMARY_MODEL ? FABI_PRIMARY_TIMEOUT_MS : FABI_BACKUP_TIMEOUT_MS);
+
       try {
-        // gemini-helium: thinking_level 'medium' para coherencia contextual profunda (sin temperature/top_p)
-        // gemini-3.5-flash-lite: thinking_level 'minimal' como respaldo rápido
-        const thinkingLevel = modelName === FABI_PRIMARY_MODEL ? 'medium' : 'minimal';
+        // gemini-3.5-flash-lite (principal interactivo): thinking_level 'low', timeout 15 s
+        // gemini-helium (respaldo analítico): thinking_level 'low' (sin temperature/top_p), timeout acotado 13 s
         const interactionPromise = ai.interactions.create({
           model: modelName,
           input: interactionInput,
           system_instruction: systemInstruction,
           generation_config: {
-            thinking_level: thinkingLevel,
+            thinking_level: 'low',
           },
           store: false,
         });
 
         const timeoutPromise = new Promise<never>((_, reject) => {
-          timeoutHandle = setTimeout(() => reject(new Error('GEMINI_API_TIMEOUT')), effectiveTimeoutMs);
+          timeoutHandle = setTimeout(() => reject(new Error('GEMINI_API_TIMEOUT')), modelTimeoutMs);
         });
 
         const interaction = await Promise.race([interactionPromise, timeoutPromise]);
@@ -385,6 +474,7 @@ export async function askGeminiAssistantHandler(
       reply: responseText,
       mode: 'gemini_cloud',
       modelUsed: usedModel,
+      latencyMs: Date.now() - startedAt,
     };
   } catch (error: any) {
     if (
@@ -400,6 +490,7 @@ export async function askGeminiAssistantHandler(
       success: true,
       reply: runLocalFallback(true),
       mode: 'local_fallback',
+      latencyMs: Date.now() - startedAt,
       debugError: sanitizedErr,
     };
   }
