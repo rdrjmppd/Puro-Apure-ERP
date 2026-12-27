@@ -53,19 +53,36 @@ export const FABI_MODEL_CATALOG_METADATA: readonly FabiModelMetadata[] = [
   },
 ] as const;
 
+export type GeminiApiKeyFormat =
+  | 'aizasy'
+  | 'aq'
+  | 'aistudio_proxy'
+  | 'missing'
+  | 'invalid';
+
 /**
- * Valida si la clave de servidor GEMINI_API_KEY tiene un formato oficial válido:
- * - Claves estándar Google AI Studio / Cloud: prefijo "AIzaSy" (>= 35 caracteres)
- *   Fuente: https://ai.google.dev/gemini-api/docs/api-key (verificado 2026-12-27)
- * - Claves modernas Google AI Studio / Cloud Authorization Keys: prefijo "AQ." (>= 30 caracteres)
- *   Fuente: https://cloud.google.com/docs/authentication/api-keys (verificado 2026-12-27)
+ * Clasifica el formato de GEMINI_API_KEY sin exponer jamás su valor:
+ * - 'aizasy': clave estándar Google AI Studio / Cloud (prefijo "AIzaSy", >= 35 chars)
+ * - 'aq': clave moderna Google AI Studio / Cloud Authorization Key (prefijo "AQ.", >= 30 chars)
+ * - 'aistudio_proxy': token centinela inyectado por el proxy administrado de AI Studio / Cloud Run
+ *   (formato "__[A-Z0-9_]{16,}__", sustituido en tránsito por HTTPS_PROXY)
+ */
+export function classifyGeminiApiKeyFormat(rawKey?: string): GeminiApiKeyFormat {
+  const key = (rawKey || '').trim();
+  if (!key) return 'missing';
+  if (key.startsWith('AIzaSy') && key.length >= 35) return 'aizasy';
+  if (key.startsWith('AQ.') && key.length >= 30) return 'aq';
+  if (/^__[A-Z0-9_]{16,}__$/.test(key)) return 'aistudio_proxy';
+  return 'invalid';
+}
+
+/**
+ * Valida si la clave de servidor GEMINI_API_KEY tiene un formato oficial o
+ * centinela de proxy administrado de AI Studio válido.
  */
 export function isValidGeminiApiKey(rawKey?: string): boolean {
-  const key = (rawKey || '').trim();
-  if (!key) return false;
-  if (key.startsWith('AIzaSy') && key.length >= 35) return true;
-  if (key.startsWith('AQ.') && key.length >= 30) return true;
-  return false;
+  const fmt = classifyGeminiApiKeyFormat(rawKey);
+  return fmt === 'aizasy' || fmt === 'aq' || fmt === 'aistudio_proxy';
 }
 
 /**

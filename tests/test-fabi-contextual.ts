@@ -20,6 +20,8 @@ import {
   FABI_FRONTEND_TIMEOUT_MS,
   FABI_MODEL_CATALOG_METADATA,
   FABI_PRIMARY_MODEL,
+  classifyGeminiApiKeyFormat,
+  isValidGeminiApiKey,
   selectFabiModelsForQuery,
 } from '../server/geminiConfig';
 import {
@@ -32,6 +34,8 @@ import {
   askGeminiAssistantHandler,
   buildStructuredConversationSteps,
   clearFabiRateLimitForTest,
+  extractInteractionText,
+  summarizeGeminiError,
 } from '../server/askGeminiAssistant';
 import {
   FabiLiveOperationalSnapshot,
@@ -574,6 +578,106 @@ async function run() {
     'Distribución exacta verificada: 23 consultas contextuales vía Gemini + 7 bloqueos deterministas previos a Gemini',
     `gemini=${geminiAnsweredCount}, blocked=${blockedCount}`
   );
+
+  // =========================================================================
+  // 8. Regresión de causa raíz: Proxy Sentinel AI Studio, diagnóstico no silencioso y preguntas de uso sin falsos desvíos
+  // =========================================================================
+  console.log('\n--- Regresión: Proxy AI Studio, Diagnóstico Explícito y Preguntas de Uso Reales ---');
+
+  const proxySentinelSample = '__AI_STUDIO_PROXY_TOKEN_SAMPLE_123456__';
+  assert(
+    isValidGeminiApiKey(proxySentinelSample) === true &&
+      classifyGeminiApiKeyFormat(proxySentinelSample) === 'aistudio_proxy' &&
+      isValidGeminiApiKey('') === false &&
+      classifyGeminiApiKeyFormat('') === 'missing' &&
+      isValidGeminiApiKey('bad-key') === false,
+    'isValidGeminiApiKey acepta token centinela del proxy administrado de AI Studio (__...__) sin aceptar claves inválidas',
+    `proxy=${classifyGeminiApiKeyFormat(proxySentinelSample)}, empty=${classifyGeminiApiKeyFormat('')}`
+  );
+
+  // Multi-step interaction.steps fallback extraction
+  const extractedSteps = extractInteractionText({
+    steps: [
+      { type: 'thought', content: [{ type: 'text', text: 'internal' }] },
+      { type: 'model_output', content: [{ type: 'text', text: 'Paso 1: abre Ventas y Cobranza. ' }] },
+      { type: 'model_output', content: [{ type: 'text', text: 'Paso 2: registra el abono parcial.' }] },
+    ],
+  });
+  assert(
+    extractedSteps.includes('Paso 1') && extractedSteps.includes('Paso 2') && !extractedSteps.includes('internal'),
+    'extractInteractionText extrae texto completo de interaction.steps (solo model_output) si output_text viene vacío',
+    extractedSteps
+  );
+
+  // Diagnóstico explícito (no silencioso) ante error 401 ACCESS_TOKEN_TYPE_UNSUPPORTED
+  const err401Summary = summarizeGeminiError({
+    status: 401,
+    body: JSON.stringify([{ error: { code: 401, status: 'UNAUTHENTICATED', details: [{ reason: 'ACCESS_TOKEN_TYPE_UNSUPPORTED' }] } }]),
+  });
+  assert(
+    err401Summary === 'HTTP_401_ACCESS_TOKEN_TYPE_UNSUPPORTED',
+    'summarizeGeminiError expone causa exacta HTTP_401_ACCESS_TOKEN_TYPE_UNSUPPORTED sin ocultar fallos ni filtrar claves',
+    `summary=${err401Summary}`
+  );
+
+  const errHandlerRes = await askGeminiAssistantHandler(
+    {
+      userMessage: '¿Cómo registro un cobro parcial?',
+      userRole: 'VENDEDOR',
+      userName: 'Carlos',
+      userUid: 'diag_err_401',
+      currentModule: 'VENTAS_COBRANZA',
+      liveContext: fullLiveSnapshot,
+    },
+    {
+      createAiClient: () => ({
+        interactions: {
+          create: async () => {
+            const err: any = new Error('401 API error');
+            err.status = 401;
+            err.body = '[{"error":{"code":401,"status":"UNAUTHENTICATED","details":[{"reason":"ACCESS_TOKEN_TYPE_UNSUPPORTED"}]}}]';
+            throw err;
+          },
+        },
+      }),
+    }
+  );
+  assert(
+    errHandlerRes.mode === 'local_fallback' && errHandlerRes.debugError === 'HTTP_401_ACCESS_TOKEN_TYPE_UNSUPPORTED',
+    'Cuando Gemini responde 401, el respaldo expone debugError explícito en lugar de fallar en silencio',
+    `mode=${errHandlerRes.mode}, debugError=${errHandlerRes.debugError}`
+  );
+
+  // Preguntas reales de uso que antes sufrían falsos desvíos (off_topic / cross_user / role_restricted)
+  const realUsageQuestions: Array<{ role: 'VENDEDOR' | 'ADMIN' | 'OBRERO'; module: string; q: string }> = [
+    { role: 'VENDEDOR', module: 'VENTAS_COBRANZA', q: '¿Cómo veo las ventas de hoy?' },
+    { role: 'VENDEDOR', module: 'VENTAS_COBRANZA', q: '¿Dónde consulto el historial de pagos de mi cartera?' },
+    { role: 'VENDEDOR', module: 'VENTAS_COBRANZA', q: '¿Cómo adjunto el comprobante bancario de un cliente en mi cobro?' },
+    { role: 'VENDEDOR', module: 'VENTAS_COBRANZA', q: '¿Cómo registro un cobro parcial de una venta en cuotas?' },
+    { role: 'ADMIN', module: 'FINANZAS', q: '¿Cuál es la política de crédito y cobranza recomendada en el ERP?' },
+    { role: 'OBRERO', module: 'INVENTARIOS', q: '¿Cómo registro la aclimatación y peso de los pollitos en el galpón?' },
+  ];
+
+  for (let i = 0; i < realUsageQuestions.length; i++) {
+    const item = realUsageQuestions[i];
+    const callLog: CapturedGeminiCall[] = [];
+    const r = await askGeminiAssistantHandler(
+      {
+        userMessage: item.q,
+        userRole: item.role,
+        userName: 'UsuarioReal',
+        userUid: `usage_real_${i}`,
+        currentModule: item.module,
+        liveContext: fullLiveSnapshot,
+      },
+      { createAiClient: createContextualGeminiMock(callLog) }
+    );
+    assert(
+      r.success && r.mode === 'gemini_cloud' && r.modelUsed === FABI_PRIMARY_MODEL && callLog.length === 1,
+      `[USO REAL ${item.role}] Responde desde Gemini (${FABI_PRIMARY_MODEL}) sin falso desvío: "${item.q}"`,
+      `mode=${r.mode}, model=${r.modelUsed}`
+    );
+  }
 
   console.log('===================================================================');
   console.log(`  SUITE CONTEXTUAL FABI CERTIFICADA: ${passed}/${total} PRUEBAS PASS`);

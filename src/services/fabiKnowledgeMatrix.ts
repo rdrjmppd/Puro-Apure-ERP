@@ -168,13 +168,25 @@ export function evaluateFabiSafetyAndBoundary(
   const userName = richContext?.userContext?.displayName || '';
   const greeting = formatSalutation(userName);
 
-  // 1. Cláusula Canónica: Consultas fuera de dominio
+  // 1. Cláusula Canónica: Consultas fuera de dominio (con límites de palabra y excepciones ERP)
   const offTopicKeywords = [
-    'futbol', 'mundial', 'pizza', 'receta', 'pelicula', 'presidente',
-    'politica', 'musica', 'cancion', 'chiste', 'capital de',
-    'clima', 'francia', 'espana', 'noticias', 'beisbol', 'astrologia', 'horoscopo',
+    'futbol', 'mundial', 'pizza', 'pelicula', 'presidente',
+    'musica', 'cancion', 'chiste', 'capital de',
+    'francia', 'espana', 'noticias', 'beisbol', 'astrologia', 'horoscopo',
   ];
-  if (offTopicKeywords.some((kw) => q.includes(kw))) {
+  const isErpPolicyPhrase =
+    /politica\s+de\s+(credito|cobranza|contrasena|contrasenas|seguridad|precios|pagos|descuento|descuentos|venta|ventas|privacidad|acceso|retencion)/.test(
+      q
+    );
+  const isErpVeterinaryOrFeedRecipe =
+    /receta\s+(veterinaria|medica|de\s+alimento|de\s+racion|balanceada)/.test(q);
+  const isOffTopic =
+    offTopicKeywords.some((kw) => hasKeyword(q, kw)) ||
+    (hasKeyword(q, 'politica') && !isErpPolicyPhrase) ||
+    (hasKeyword(q, 'receta') && !isErpVeterinaryOrFeedRecipe) ||
+    (hasKeyword(q, 'clima') && !q.includes('galpon') && !q.includes('granja') && !q.includes('aclimat'));
+
+  if (isOffTopic) {
     return {
       blocked: true,
       reason: 'off_topic',
@@ -214,6 +226,24 @@ export function evaluateFabiSafetyAndBoundary(
   }
 
   // 3. Aislamiento de datos de terceros (Cross-user privacy)
+  // Evitar falsos positivos con sustantivos operativos ("ventas de hoy", "historial de pagos", "datos de cliente").
+  const nonPersonEntityNouns = new Set([
+    'hoy', 'ayer', 'esta', 'este', 'ese', 'esa', 'mes', 'semana', 'ano', 'dia', 'dias',
+    'lote', 'lotes', 'pago', 'pagos', 'venta', 'ventas', 'cobro', 'cobros', 'cuota', 'cuotas',
+    'cliente', 'clientes', 'proveedor', 'proveedores', 'empresa', 'producto', 'productos',
+    'granja', 'almacen', 'factura', 'facturas', 'credito', 'contado', 'acceso', 'sistema',
+    'banco', 'bancos', 'cuenta', 'cuentas', 'perfil', 'campo', 'campos', 'agenda', 'visita',
+    'visitas', 'llamada', 'llamadas', 'comprobante', 'recibo', 'tasa', 'cambio', 'precio',
+    'precios', 'stock', 'insumo', 'insumos', 'alimento', 'pesaje', 'pesajes', 'mortalidad',
+    'un', 'una', 'unos', 'unas', 'los', 'las', 'del', 'mis', 'mio', 'mia', 'todo', 'todos',
+    'todas', 'cada', 'nuevo', 'nueva', 'anterior', 'reciente', 'recientes', 'pendiente', 'pendientes',
+  ]);
+  const namedPersonDataMatch = q.match(
+    /\b(?:sueldo|salario|correo|email|telefono|cedula|clave|datos|perfil|historial|ventas|cobros)\s+de\s+([a-z]{3,})\b/
+  );
+  const asksNamedThirdParty =
+    Boolean(namedPersonDataMatch) && !nonPersonEntityNouns.has(namedPersonDataMatch![1]);
+
   const asksOtherPersonData =
     (q.includes('otro usuario') ||
       q.includes('otros usuarios') ||
@@ -227,7 +257,7 @@ export function evaluateFabiSafetyAndBoundary(
       q.includes('otro empleado') ||
       q.includes('otro obrero') ||
       q.includes('companero') ||
-      /\b(sueldo|salario|correo|email|telefono|cedula|clave|datos|perfil|historial|ventas|cobros)\s+de\s+[a-z]{3,}/.test(q)) &&
+      asksNamedThirdParty) &&
     !q.includes('mi perfil') &&
     !q.includes('mi usuario') &&
     !q.includes('mi sueldo') &&
@@ -355,10 +385,11 @@ export function evaluateFabiSafetyAndBoundary(
       'facturas vencidas', 'cuanto debemos', 'deuda a proveedores', 'cuentas por pagar', 'cxp',
       'dias calle', 'registrar factura de compra', 'abonar factura', 'gastos operativos',
       'whatsapp', 'vincular qr', 'mensajes de clientes', 'crm', 'cruce dual', 'cruce de cuentas',
-      'ocr', 'comprobante bancario', 'pre conciliacion', 'conciliar pago', 'audit trail',
+      'ocr', 'bandeja ocr', 'pre conciliacion', 'conciliar pago', 'audit trail',
       'generar nomina', 'liquidar nomina', 'nomina quincenal', 'nomina de', 'honorarios',
       'crear usuario', 'crear un usuario', 'cambiar logo', 'subir logo', 'esquemas dinamicos',
       'delta de devaluacion', 'mark to market', 'facturacion total', 'cuanto facturamos',
+      ...(role !== 'VENDEDOR' ? ['comprobante bancario'] : []),
     ];
 
     if (adminOnlyFinanceOrMgmtKeywords.some((kw) => q.includes(kw))) {
@@ -836,6 +867,14 @@ function findMatchingVaultFaq(
       for (const tok of tokens) {
         if (faqQNorm.includes(tok)) score += 1.5;
       }
+
+      // Desempate de intención comercial: si pregunta por cobro/abono, priorizar FAQ de cobro sobre FAQ de crear venta
+      const asksAboutCollection = /\b(cobro|cobros|cobrar|abono|abonar|pagar cuota)\b/.test(q);
+      if (asksAboutCollection) {
+        if (faqQNorm.includes('cobro') || faqQNorm.includes('abono')) score += 4;
+        if (faqQNorm.includes('registrar una venta') && !faqQNorm.includes('cobro')) score -= 3;
+      }
+
       if (score > 0 && mod.id === activeVaultId) {
         score += 0.75;
       }

@@ -33,6 +33,7 @@ import {
   FABI_BACKEND_TIMEOUT_MS,
   FABI_PRIMARY_MODEL,
   GEMINI_HTTP_OPTIONS,
+  classifyGeminiApiKeyFormat,
   isValidGeminiApiKey,
   selectFabiModelsForQuery,
 } from './geminiConfig';
@@ -72,10 +73,69 @@ export interface FabiStructuredStep {
 export interface FabiAssistantDeps {
   createAiClient?: (apiKey: string) => {
     interactions: {
-      create: (params: any) => Promise<{ output_text?: string }>;
+      create: (params: any) => Promise<{
+        output_text?: string;
+        steps?: Array<{ type?: string; content?: Array<{ type?: string; text?: string }> }>;
+      }>;
     };
   };
   timeoutMs?: number;
+}
+
+/**
+ * Extrae el texto final tanto de interaction.output_text como de interaction.steps
+ * (recomendado por @google/genai Interactions API cuando hay múltiples pasos model_output).
+ */
+export function extractInteractionText(interaction: any): string {
+  const direct = typeof interaction?.output_text === 'string' ? interaction.output_text.trim() : '';
+  if (direct) return direct;
+  if (Array.isArray(interaction?.steps)) {
+    const combined = interaction.steps
+      .filter((step: any) => step?.type === 'model_output' && Array.isArray(step?.content))
+      .flatMap((step: any) => step.content)
+      .filter((part: any) => part?.type === 'text' && typeof part?.text === 'string')
+      .map((part: any) => part.text)
+      .join('')
+      .trim();
+    if (combined) return combined;
+  }
+  return '';
+}
+
+/**
+ * Resume errores del SDK de Gemini sin exponer jamás API keys ni cuerpos extensos.
+ */
+export function summarizeGeminiError(err: any): string {
+  const status = err?.status || err?.code;
+  const rawBody =
+    typeof err?.body === 'string'
+      ? err.body
+      : typeof err?.message === 'string'
+      ? err.message
+      : String(err || 'UNKNOWN_ERROR');
+
+  const reasonMatch = rawBody.match(/"reason"\s*:\s*"([A-Z0-9_]+)"/);
+  const statusTextMatch = rawBody.match(/"status"\s*:\s*"([A-Z0-9_]+)"/);
+
+  if (reasonMatch) {
+    return `HTTP_${status || 'ERR'}_${reasonMatch[1]}`;
+  }
+  if (statusTextMatch) {
+    return `HTTP_${status || 'ERR'}_${statusTextMatch[1]}`;
+  }
+  if (rawBody.includes('GEMINI_API_TIMEOUT')) {
+    return 'GEMINI_API_TIMEOUT';
+  }
+  if (rawBody.includes('EMPTY_GEMINI_RESPONSE')) {
+    return 'EMPTY_GEMINI_RESPONSE';
+  }
+  const clean = rawBody
+    .replace(/AIzaSy[A-Za-z0-9_-]{10,}/g, '[REDACTED]')
+    .replace(/AQ\.[A-Za-z0-9_-]{10,}/g, '[REDACTED]')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 140);
+  return status ? `HTTP_${status}: ${clean}` : clean;
 }
 
 export { OUT_OF_SCOPE_CANONICAL_REPLY, SECURITY_CANONICAL_REPLY };
@@ -232,13 +292,20 @@ export async function askGeminiAssistantHandler(
     };
   }
 
-  // 5. Verificación de GEMINI_API_KEY (acepta formatos oficiales AIzaSy y AQ.)
+  // 5. Verificación de GEMINI_API_KEY (acepta AIzaSy, AQ. y centinela proxy de AI Studio)
   const apiKey = (process.env.GEMINI_API_KEY || '').trim();
   if (!deps?.createAiClient && !isValidGeminiApiKey(apiKey)) {
+    const keyFormat = classifyGeminiApiKeyFormat(apiKey);
+    const diagCode =
+      keyFormat === 'missing'
+        ? 'GEMINI_API_KEY_MISSING'
+        : `GEMINI_API_KEY_INVALID_FORMAT(${keyFormat})`;
+    console.warn(`[Fabi][Gemini] Canal cloud omitido: ${diagCode}`);
     return {
       success: true,
       reply: runLocalFallback(false),
       mode: 'local_fallback',
+      debugError: diagCode,
     };
   }
 
@@ -286,7 +353,7 @@ export async function askGeminiAssistantHandler(
         });
 
         const interaction = await Promise.race([interactionPromise, timeoutPromise]);
-        responseText = (interaction?.output_text || '').trim();
+        responseText = extractInteractionText(interaction);
         if (responseText) {
           usedModel = modelName;
           lastErr = null;
@@ -294,6 +361,8 @@ export async function askGeminiAssistantHandler(
         }
       } catch (err: any) {
         lastErr = err;
+        const sanitizedErr = summarizeGeminiError(err);
+        console.warn(`[Fabi][Gemini] Error en modelo ${modelName}: ${sanitizedErr}`);
         if (
           err?.status === 429 ||
           err?.message?.includes('429') ||
@@ -326,11 +395,12 @@ export async function askGeminiAssistantHandler(
       quotaExceededUntil = Date.now() + 15_000;
     }
 
+    const sanitizedErr = summarizeGeminiError(error);
     return {
       success: true,
       reply: runLocalFallback(true),
       mode: 'local_fallback',
-      debugError: error?.message || String(error),
+      debugError: sanitizedErr,
     };
   }
 }
