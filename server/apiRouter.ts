@@ -9,6 +9,11 @@ import {
 } from './createUserAccount';
 import { verifyAdminPinForActor } from './adminPinService';
 import { askGeminiAssistantHandler } from './askGeminiAssistant';
+import {
+  canActorTriggerRotation,
+  listChatDirectoryServer,
+  rotateConversationMessagesServer,
+} from './internalChatRotation';
 import { uploadLogoHandler, resetLogoHandler, getBrandingHandler } from './uploadLogo';
 import {
   getWhatsAppLineStatusHandler,
@@ -146,6 +151,39 @@ export function createApiRouter(): Router {
         mode: 'local_fallback',
         reply: 'No pude completar la conexión con el servidor en este instante, pero sigo disponible en modo local. Dime qué proceso o duda tienes y te guío paso a paso.',
       });
+    }
+  });
+
+  // =========================================================================
+  // 2.5 Mensajería Interna (Módulo Aislado: Directorio no-PII y Rotación FIFO >500)
+  // =========================================================================
+  router.get('/chat/directory', requireRoles(ALL_AUTHENTICATED_ROLES), async (_req: Request, res: Response) => {
+    try {
+      const result = await listChatDirectoryServer();
+      res.status(200).json(result);
+    } catch (e: any) {
+      res.status(500).json({ success: false, members: [], error: e?.message || 'Error consultando directorio de chat' });
+    }
+  });
+
+  router.post('/chat/rotate', requireRoles(ALL_AUTHENTICATED_ROLES), async (req: Request, res: Response) => {
+    try {
+      const authUser = (req as any).authUser;
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+      const conversationId = typeof body.conversationId === 'string' ? body.conversationId.trim() : '';
+
+      if (!conversationId || !canActorTriggerRotation(String(authUser?.uid || ''), String(authUser?.role || ''), conversationId)) {
+        res.status(403).json({
+          success: false,
+          error: 'CONVERSACION_NO_AUTORIZADA_PARA_ROTACION',
+        });
+        return;
+      }
+
+      const result = await rotateConversationMessagesServer(conversationId, 500);
+      res.status(result.success ? 200 : 400).json(result);
+    } catch (e: any) {
+      res.status(500).json({ success: false, error: e?.message || 'Error en rotación de mensajes' });
     }
   });
 

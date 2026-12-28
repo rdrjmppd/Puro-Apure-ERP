@@ -629,6 +629,100 @@
         "registradoEn": { "type": "string" }
       },
       "required": ["id", "vendedorUid", "vendedorNombre", "clienteId", "clienteNombre", "tipo", "fechaPlanificada", "estado", "registradoEn"]
+    },
+    "ChatDirectoryMember": {
+      "title": "ChatDirectoryMember",
+      "description": "Non-PII user directory entry for internal chat mentions and private chat lookup",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "displayName": { "type": "string" },
+        "username": { "type": "string" },
+        "role": { "type": "string", "enum": ["SUPERADMIN", "ADMIN", "VENDEDOR", "OBRERO", "USUARIO"] },
+        "updatedAtMs": { "type": "number" }
+      },
+      "required": ["uid", "displayName", "username", "role", "updatedAtMs"]
+    },
+    "ChatConversation": {
+      "title": "ChatConversation",
+      "description": "Group or 1:1 private conversation thread for internal ERP messaging",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "type": { "type": "string", "enum": ["GRUPAL", "PRIVADO"] },
+        "title": { "type": "string" },
+        "participantUids": { "type": "array", "items": { "type": "string" } },
+        "participants": { "type": "object" },
+        "createdAtMs": { "type": "number" },
+        "updatedAtMs": { "type": "number" },
+        "lastMessageAtMs": { "type": "number" },
+        "lastMessagePreview": { "type": "string" },
+        "lastMessageSenderUid": { "type": "string" },
+        "lastMessageSenderName": { "type": "string" }
+      },
+      "required": ["id", "type", "title", "participantUids", "participants", "createdAtMs", "updatedAtMs", "lastMessageAtMs", "lastMessagePreview", "lastMessageSenderUid", "lastMessageSenderName"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Immutable internal chat message with optional attachment, mentions, Fabi replies, and ERP record links",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "clientMessageId": { "type": "string" },
+        "conversationId": { "type": "string" },
+        "conversationType": { "type": "string", "enum": ["GRUPAL", "PRIVADO"] },
+        "participantUids": { "type": "array", "items": { "type": "string" } },
+        "senderUid": { "type": "string" },
+        "senderName": { "type": "string" },
+        "senderUsername": { "type": "string" },
+        "senderRole": { "type": "string" },
+        "text": { "type": "string" },
+        "createdAtMs": { "type": "number" },
+        "attachment": { "type": "object" },
+        "mentions": { "type": "array" },
+        "mentionedUids": { "type": "array", "items": { "type": "string" } },
+        "mentionsFabi": { "type": "boolean" },
+        "recordRefs": { "type": "array" },
+        "isFabi": { "type": "boolean" },
+        "triggeredByUid": { "type": "string" },
+        "replyToMessageId": { "type": "string" }
+      },
+      "required": ["id", "clientMessageId", "conversationId", "conversationType", "participantUids", "senderUid", "senderName", "senderUsername", "senderRole", "text", "createdAtMs", "mentions", "mentionedUids", "mentionsFabi", "recordRefs", "isFabi"]
+    },
+    "ChatNotification": {
+      "title": "ChatNotification",
+      "description": "Pending in-app notification for mentions and unread internal messages shown on login",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "recipientUid": { "type": "string" },
+        "conversationId": { "type": "string" },
+        "conversationType": { "type": "string", "enum": ["GRUPAL", "PRIVADO"] },
+        "conversationTitle": { "type": "string" },
+        "messageId": { "type": "string" },
+        "senderUid": { "type": "string" },
+        "senderName": { "type": "string" },
+        "senderUsername": { "type": "string" },
+        "type": { "type": "string", "enum": ["MENTION", "DIRECT_MESSAGE", "GROUP_MESSAGE", "FABI_REPLY"] },
+        "preview": { "type": "string" },
+        "createdAtMs": { "type": "number" },
+        "read": { "type": "boolean" },
+        "readAtMs": { "type": "number" }
+      },
+      "required": ["id", "recipientUid", "conversationId", "conversationType", "conversationTitle", "messageId", "senderUid", "senderName", "senderUsername", "type", "preview", "createdAtMs", "read"]
+    },
+    "ChatReadState": {
+      "title": "ChatReadState",
+      "description": "Per-user per-conversation read marker for pending message alerts",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userUid": { "type": "string" },
+        "conversationId": { "type": "string" },
+        "lastReadAtMs": { "type": "number" },
+        "updatedAtMs": { "type": "number" }
+      },
+      "required": ["id", "userUid", "conversationId", "lastReadAtMs", "updatedAtMs"]
     }
   },
   "firestore": {
@@ -715,6 +809,36 @@
         "$ref": "#/entities/AgendaCobranza"
       },
       "description": "Planned seller collection visits and phone calls"
+    },
+    "/chat_directory/{userId}": {
+      "schema": {
+        "$ref": "#/entities/ChatDirectoryMember"
+      },
+      "description": "Non-PII directory of registered users for internal chat mentions and private messages"
+    },
+    "/chat_conversations/{conversationId}": {
+      "schema": {
+        "$ref": "#/entities/ChatConversation"
+      },
+      "description": "Internal group chat and private 1:1 threads"
+    },
+    "/chat_messages/{messageId}": {
+      "schema": {
+        "$ref": "#/entities/ChatMessage"
+      },
+      "description": "Immutable internal chat messages rotated server-side beyond 500 per conversation"
+    },
+    "/chat_notifications/{notificationId}": {
+      "schema": {
+        "$ref": "#/entities/ChatNotification"
+      },
+      "description": "In-app notifications for mentions and unread internal messages"
+    },
+    "/chat_read_states/{stateId}": {
+      "schema": {
+        "$ref": "#/entities/ChatReadState"
+      },
+      "description": "Per-user read cursors per internal chat conversation"
     }
   }
 }

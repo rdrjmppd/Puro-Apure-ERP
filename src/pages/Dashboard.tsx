@@ -26,6 +26,9 @@ import { SalesCollectionsService } from '../services/salesCollectionsService';
 import { VendedorHomePanel } from '../components/sales/VendedorHomePanel';
 import { VentasCobranzaView } from '../components/sales/VentasCobranzaView';
 import { CrmVentasSeguimientoPanel } from '../components/crm/CrmVentasSeguimientoPanel';
+import { useChatNotifications } from '../hooks/useChatNotifications';
+import { ChatStartupNoticeBanner } from '../components/chat/ChatStartupNoticeBanner';
+import { InternalChatView } from '../components/chat/InternalChatView';
 
 const WhatsAppWebCloneView = React.lazy(() =>
   import('../components/crm/WhatsAppWebCloneView').then((m) => ({ default: m.default || m.WhatsAppWebCloneView }))
@@ -64,6 +67,7 @@ import {
   BookOpen,
   Users,
   MessageSquare,
+  MessagesSquare,
   Upload,
   AlertTriangle,
   ShoppingBag,
@@ -73,7 +77,8 @@ export const Dashboard: React.FC = () => {
   const { userProfile, handleSignOut, role, isSuperAdmin } = useAuth();
   const { theme, toggleTheme, isFullscreen, toggleFullscreen } = useTheme();
   const { logoUrl, openUploadModal, isCustom } = useBrand();
-  const [activeModule, setActiveModule] = useState<'PANEL_CONTROL' | 'VENTAS_COBRANZA' | 'INVENTARIOS' | 'FINANZAS' | 'CRM' | 'RRHH' | 'ANALITICA' | 'GOBERNANZA' | 'AUDITORIA' | 'TELEMETRIA' | 'ESQUEMAS'>('PANEL_CONTROL');
+  const [activeModule, setActiveModule] = useState<'PANEL_CONTROL' | 'VENTAS_COBRANZA' | 'MENSAJERIA' | 'INVENTARIOS' | 'FINANZAS' | 'CRM' | 'RRHH' | 'ANALITICA' | 'GOBERNANZA' | 'AUDITORIA' | 'TELEMETRIA' | 'ESQUEMAS'>('PANEL_CONTROL');
+  const [chatTargetConversationId, setChatTargetConversationId] = useState<string | null>(null);
   const [ventasSubTab, setVentasSubTab] = useState<'VENTAS' | 'COBROS' | 'AGENDA'>('VENTAS');
   const [crmSubTab, setCrmSubTab] = useState<'WHATSAPP' | 'SEGUIMIENTO_VENTAS'>('WHATSAPP');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -116,6 +121,25 @@ export const Dashboard: React.FC = () => {
     isObrero,
   } = useStartupAlerts({ userRole: role });
 
+  // Hook de Mensajería Interna (notificaciones en tiempo real, cola offline y aviso automático al iniciar sesión)
+  const {
+    conversations: chatConversations,
+    notifications: chatNotifications,
+    readStates: chatReadStates,
+    offlineQueue: chatOfflineQueue,
+    pendingSummary: chatPendingSummary,
+    loginNoticeVisible: chatLoginNoticeVisible,
+    dismissLoginNotice: dismissChatLoginNotice,
+  } = useChatNotifications({ userProfile, role });
+
+  const handleOpenInternalChat = (conversationId?: string) => {
+    if (conversationId) {
+      setChatTargetConversationId(conversationId);
+    }
+    dismissChatLoginNotice();
+    setActiveModule('MENSAJERIA');
+  };
+
   useEffect(() => {
     return () => {
       if (confirmTimeoutRef.current) clearTimeout(confirmTimeoutRef.current);
@@ -123,8 +147,13 @@ export const Dashboard: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    // ABAC Guard: VENDEDOR solo tiene acceso a PANEL_CONTROL (propio) y VENTAS_COBRANZA
-    if (role === 'VENDEDOR' && activeModule !== 'PANEL_CONTROL' && activeModule !== 'VENTAS_COBRANZA') {
+    // ABAC Guard: VENDEDOR solo tiene acceso a PANEL_CONTROL (propio), VENTAS_COBRANZA y MENSAJERIA
+    if (
+      role === 'VENDEDOR' &&
+      activeModule !== 'PANEL_CONTROL' &&
+      activeModule !== 'VENTAS_COBRANZA' &&
+      activeModule !== 'MENSAJERIA'
+    ) {
       setActiveModule('PANEL_CONTROL');
       return;
     }
@@ -263,6 +292,7 @@ export const Dashboard: React.FC = () => {
   const allNavModules = [
     { id: 'PANEL_CONTROL' as const, label: isVendedorUser ? 'Panel Comercial' : 'Panel Ejecutivo', icon: LayoutDashboard, badge: isVendedorUser ? 'Inicio' : 'Fase 5', color: 'emerald', restrictedToObrero: true, allowedForVendedor: true },
     { id: 'VENTAS_COBRANZA' as const, label: 'Ventas y Cobranza', icon: ShoppingBag, badge: 'Comercial', color: 'emerald', restrictedToObrero: true, allowedForVendedor: true },
+    { id: 'MENSAJERIA' as const, label: 'Mensajería Interna', icon: MessagesSquare, badge: chatPendingSummary.totalBadgeCount > 0 ? String(chatPendingSummary.totalBadgeCount) : 'Equipo', color: 'emerald', restrictedToObrero: false, allowedForVendedor: true },
     { id: 'INVENTARIOS' as const, label: 'Biomasa & Lotes', icon: Package, badge: 'Operativo', color: 'emerald', restrictedToObrero: false, allowedForVendedor: false },
     { id: 'FINANZAS' as const, label: 'Finanzas BCV', icon: DollarSign, badge: 'Fase 4', color: 'emerald', restrictedToObrero: true, allowedForVendedor: false },
     { id: 'CRM' as const, label: 'CRM & WhatsApp', icon: MessageSquare, badge: 'En Vivo', color: 'emerald', restrictedToObrero: true, allowedForVendedor: false },
@@ -410,6 +440,34 @@ export const Dashboard: React.FC = () => {
               </span>
             </button>
           )}
+
+          {/* Acceso directo a Mensajería Interna con indicador de menciones / mensajes pendientes */}
+          <button
+            type="button"
+            onClick={() => handleOpenInternalChat(chatPendingSummary.items[0]?.conversationId)}
+            title={
+              chatPendingSummary.hasPending
+                ? `Mensajería Interna (${chatPendingSummary.totalBadgeCount} pendientes)`
+                : 'Abrir Mensajería Interna'
+            }
+            aria-label="Abrir Mensajería Interna"
+            className={`w-11 h-11 min-w-[44px] min-h-[44px] relative flex items-center justify-center rounded-xl border transition active:scale-95 ${
+              activeModule === 'MENSAJERIA'
+                ? 'bg-emerald-600 border-emerald-500 text-white'
+                : chatPendingSummary.hasPending
+                ? 'bg-emerald-950/70 border-emerald-500 text-emerald-300 hover:bg-emerald-900/60'
+                : theme === 'dark'
+                ? 'bg-slate-800 border-slate-700 text-slate-300 hover:text-emerald-400 hover:bg-slate-700'
+                : 'bg-slate-100 border-slate-300 text-slate-700 hover:text-emerald-700 hover:bg-slate-200 shadow-sm'
+            }`}
+          >
+            <MessagesSquare className="w-5 h-5" />
+            {chatPendingSummary.totalBadgeCount > 0 && (
+              <span className="absolute -top-1 -right-1 px-1.5 py-0.2 rounded-full text-[10px] font-mono font-bold bg-amber-500 text-slate-950 shadow">
+                {chatPendingSummary.totalBadgeCount}
+              </span>
+            )}
+          </button>
 
           {/* Cargar / Reemplazar Logotipo desde Equipo (Touch target 44x44px) */}
           <button
@@ -688,6 +746,37 @@ export const Dashboard: React.FC = () => {
             )}
           </div>
         </div>
+
+        {/* Aviso automático al iniciar sesión si existen mensajes o menciones pendientes */}
+        {activeModule !== 'MENSAJERIA' && (
+          <ChatStartupNoticeBanner
+            visible={chatLoginNoticeVisible}
+            summary={chatPendingSummary}
+            theme={theme}
+            onOpenChat={handleOpenInternalChat}
+            onDismiss={dismissChatLoginNotice}
+          />
+        )}
+
+        {/* Módulo Aislado: Mensajería Interna en Tiempo Real (accesible a todos los roles) */}
+        {activeModule === 'MENSAJERIA' && (
+          <InternalChatView
+            initialConversationId={chatTargetConversationId}
+            conversations={chatConversations}
+            notifications={chatNotifications}
+            readStates={chatReadStates}
+            offlineQueue={chatOfflineQueue}
+            onNavigateToModule={(target) => {
+              if (
+                target === 'INVENTARIOS' ||
+                target === 'VENTAS_COBRANZA' ||
+                target === 'FINANZAS'
+              ) {
+                setActiveModule(target);
+              }
+            }}
+          />
+        )}
 
         {/* Panel Principal: VendedorHomePanel para VENDEDOR; ConsolidatedExecutiveDashboard para ADMIN/SUPERADMIN */}
         {activeModule === 'PANEL_CONTROL' &&

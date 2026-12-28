@@ -605,5 +605,242 @@ service cloud.firestore {
 
       allow delete: if isSuperAdmin();
     }
+
+    // ==========================================
+    // 14. Mensajería Interna en Tiempo Real (Módulo Aislado)
+    // - Grupal: todos los usuarios autenticados leen y escriben
+    // - Privados: solo participantes leen y escriben; SUPERADMIN puede auditar (solo lectura) privados ajenos
+    // - Inmutabilidad absoluta: NINGÚN mensaje puede editarse ni borrarse desde cliente (allow update/delete: if false)
+    // - Rotación automática >500 mensajes: ejecutada exclusivamente en servidor (Admin SDK)
+    // - Adjuntos: solo Word, Excel, PowerPoint, PDF e Imágenes <= 10 MB; audio y video prohibidos
+    // ==========================================
+    function isValidChatAttachment(att) {
+      return att == null || (
+        att is map
+        && att.keys().hasAll(['name', 'mimeType', 'sizeBytes', 'category', 'storagePath', 'downloadUrl'])
+        && att.name is string && att.name.size() > 0 && att.name.size() <= 240
+        && att.sizeBytes is number && att.sizeBytes > 0 && att.sizeBytes <= 10485760
+        && att.category in ['WORD', 'EXCEL', 'POWERPOINT', 'PDF', 'IMAGEN']
+        && att.mimeType is string && att.mimeType.size() > 0 && att.mimeType.size() <= 140
+        && !att.mimeType.matches('^audio/.*')
+        && !att.mimeType.matches('^video/.*')
+        && att.mimeType in [
+          'application/msword',
+          'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          'application/vnd.ms-excel',
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          'text/csv',
+          'application/csv',
+          'application/vnd.ms-powerpoint',
+          'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+          'application/pdf',
+          'image/jpeg',
+          'image/jpg',
+          'image/png',
+          'image/webp',
+          'image/gif',
+          'application/octet-stream'
+        ]
+        && att.storagePath is string && att.storagePath.size() > 0 && att.storagePath.size() <= 512
+        && att.downloadUrl is string && att.downloadUrl.size() > 0 && att.downloadUrl.size() <= 2048
+      );
+    }
+
+    // 14.1 Directorio no-PII para menciones y selección de chats privados (sin correo ni teléfono)
+    match /chat_directory/{userId} {
+      allow get, list: if isSignedIn();
+      allow create, update: if isSignedIn()
+        && isValidId(userId)
+        && (isOwner(userId) || isAdmin())
+        && incoming().keys().hasOnly(['uid', 'displayName', 'username', 'role', 'updatedAtMs'])
+        && incoming().uid == userId
+        && incoming().displayName is string && incoming().displayName.size() > 0 && incoming().displayName.size() <= 120
+        && incoming().username is string && incoming().username.size() > 0 && incoming().username.size() <= 60
+        && incoming().role in ['SUPERADMIN', 'ADMIN', 'VENDEDOR', 'OBRERO', 'USUARIO']
+        && incoming().updatedAtMs is number && incoming().updatedAtMs > 0;
+      allow delete: if false;
+    }
+
+    // 14.2 Conversaciones (Grupal general + Privadas 1:1)
+    match /chat_conversations/{conversationId} {
+      allow get: if isSignedIn() && isValidId(conversationId) && (
+        resource == null ||
+        resource.data.type == 'GRUPAL' ||
+        request.auth.uid in resource.data.participantUids ||
+        isSuperAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.type == 'GRUPAL' ||
+        request.auth.uid in resource.data.participantUids ||
+        isSuperAdmin()
+      );
+
+      allow create: if isSignedIn()
+        && isValidId(conversationId)
+        && incoming().id == conversationId
+        && incoming().keys().hasAll([
+          'id', 'type', 'title', 'participantUids', 'participants',
+          'createdAtMs', 'updatedAtMs', 'lastMessageAtMs',
+          'lastMessagePreview', 'lastMessageSenderUid', 'lastMessageSenderName'
+        ])
+        && incoming().title is string && incoming().title.size() > 0 && incoming().title.size() <= 140
+        && incoming().createdAtMs is number && incoming().createdAtMs > 0
+        && incoming().updatedAtMs is number && incoming().updatedAtMs > 0
+        && incoming().lastMessageAtMs is number && incoming().lastMessageAtMs >= 0
+        && incoming().lastMessagePreview is string && incoming().lastMessagePreview.size() <= 300
+        && (
+          (
+            incoming().type == 'GRUPAL' &&
+            conversationId == 'chat_grupal_general' &&
+            incoming().participantUids is list
+          ) ||
+          (
+            incoming().type == 'PRIVADO' &&
+            incoming().participantUids is list &&
+            incoming().participantUids.size() == 2 &&
+            request.auth.uid in incoming().participantUids
+          )
+        );
+
+      allow update: if isSignedIn()
+        && isValidId(conversationId)
+        && incoming().id == existing().id
+        && incoming().type == existing().type
+        && incoming().createdAtMs == existing().createdAtMs
+        && incoming().updatedAtMs is number && incoming().updatedAtMs >= existing().updatedAtMs
+        && incoming().lastMessageAtMs is number && incoming().lastMessageAtMs >= existing().lastMessageAtMs
+        && incoming().lastMessagePreview is string && incoming().lastMessagePreview.size() <= 300
+        && (
+          (existing().type == 'GRUPAL' && conversationId == 'chat_grupal_general') ||
+          (
+            existing().type == 'PRIVADO' &&
+            incoming().participantUids == existing().participantUids &&
+            request.auth.uid in existing().participantUids
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // 14.3 Mensajes de Mensajería Interna (INMUTABLES: prohibido editar o borrar desde cliente)
+    match /chat_messages/{messageId} {
+      allow get: if isSignedIn() && isValidId(messageId) && (
+        resource == null ||
+        resource.data.conversationType == 'GRUPAL' ||
+        request.auth.uid in resource.data.participantUids ||
+        isSuperAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.conversationType == 'GRUPAL' ||
+        request.auth.uid in resource.data.participantUids ||
+        isSuperAdmin()
+      );
+
+      allow create: if isSignedIn()
+        && isValidId(messageId)
+        && incoming().id == messageId
+        && incoming().keys().hasAll([
+          'id', 'clientMessageId', 'conversationId', 'conversationType', 'participantUids',
+          'senderUid', 'senderName', 'senderUsername', 'senderRole',
+          'text', 'createdAtMs', 'mentions', 'mentionedUids', 'mentionsFabi', 'recordRefs', 'isFabi'
+        ])
+        && incoming().clientMessageId is string && incoming().clientMessageId.size() > 0 && incoming().clientMessageId.size() <= 100
+        && incoming().conversationId is string && isValidId(incoming().conversationId)
+        && incoming().conversationType in ['GRUPAL', 'PRIVADO']
+        && incoming().createdAtMs is number && incoming().createdAtMs > 0
+        && incoming().text is string && incoming().text.size() <= 4000
+        && incoming().mentions is list && incoming().mentions.size() <= 30
+        && incoming().mentionedUids is list && incoming().mentionedUids.size() <= 30
+        && incoming().mentionsFabi is bool
+        && incoming().recordRefs is list && incoming().recordRefs.size() <= 10
+        && (incoming().text.size() > 0 || ('attachment' in incoming() && incoming().attachment != null))
+        && (!('attachment' in incoming()) || isValidChatAttachment(incoming().attachment))
+        && (
+          (
+            incoming().conversationType == 'GRUPAL' &&
+            incoming().conversationId == 'chat_grupal_general' &&
+            incoming().participantUids is list
+          ) ||
+          (
+            incoming().conversationType == 'PRIVADO' &&
+            incoming().participantUids is list &&
+            incoming().participantUids.size() == 2 &&
+            request.auth.uid in incoming().participantUids &&
+            (
+              !exists(/databases/$(database)/documents/chat_conversations/$(incoming().conversationId)) ||
+              get(/databases/$(database)/documents/chat_conversations/$(incoming().conversationId)).data.participantUids == incoming().participantUids
+            )
+          )
+        )
+        && (
+          (
+            incoming().isFabi == false &&
+            incoming().senderUid == request.auth.uid &&
+            incoming().senderName is string && incoming().senderName.size() > 0 && incoming().senderName.size() <= 120 &&
+            incoming().senderUsername is string && incoming().senderUsername.size() > 0 && incoming().senderUsername.size() <= 60 &&
+            incoming().senderRole in ['SUPERADMIN', 'ADMIN', 'VENDEDOR', 'OBRERO', 'USUARIO']
+          ) ||
+          (
+            incoming().isFabi == true &&
+            incoming().senderUid == 'fabi_assistant' &&
+            incoming().senderRole == 'ASISTENTE' &&
+            incoming().triggeredByUid == request.auth.uid &&
+            incoming().replyToMessageId is string && incoming().replyToMessageId.size() > 0
+          )
+        );
+
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    // 14.4 Notificaciones de menciones y mensajes pendientes al iniciar sesión
+    match /chat_notifications/{notificationId} {
+      allow get, list: if isSignedIn() && resource.data.recipientUid == request.auth.uid;
+
+      allow create: if isSignedIn()
+        && isValidId(notificationId)
+        && incoming().id == notificationId
+        && incoming().keys().hasAll([
+          'id', 'recipientUid', 'conversationId', 'conversationType', 'conversationTitle',
+          'messageId', 'senderUid', 'senderName', 'senderUsername',
+          'type', 'preview', 'createdAtMs', 'read'
+        ])
+        && incoming().senderUid == request.auth.uid
+        && incoming().recipientUid is string && incoming().recipientUid.size() > 0
+        && incoming().conversationId is string && isValidId(incoming().conversationId)
+        && incoming().conversationType in ['GRUPAL', 'PRIVADO']
+        && incoming().type in ['MENTION', 'DIRECT_MESSAGE', 'GROUP_MESSAGE', 'FABI_REPLY']
+        && incoming().preview is string && incoming().preview.size() <= 300
+        && incoming().createdAtMs is number && incoming().createdAtMs > 0
+        && incoming().read == false;
+
+      allow update: if isSignedIn()
+        && existing().recipientUid == request.auth.uid
+        && incoming().recipientUid == existing().recipientUid
+        && incoming().messageId == existing().messageId
+        && incoming().senderUid == existing().senderUid
+        && incoming().read == true
+        && incoming().diff(existing()).affectedKeys().hasOnly(['read', 'readAtMs']);
+
+      allow delete: if false;
+    }
+
+    // 14.5 Estado de lectura por usuario y conversación (sin sobrescribir historial)
+    match /chat_read_states/{stateId} {
+      allow get: if isSignedIn() && isValidId(stateId) && (
+        resource == null || resource.data.userUid == request.auth.uid
+      );
+      allow list: if isSignedIn() && resource.data.userUid == request.auth.uid;
+
+      allow create, update: if isSignedIn()
+        && isValidId(stateId)
+        && incoming().id == stateId
+        && incoming().userUid == request.auth.uid
+        && incoming().conversationId is string && isValidId(incoming().conversationId)
+        && incoming().lastReadAtMs is number && incoming().lastReadAtMs >= 0
+        && incoming().updatedAtMs is number && incoming().updatedAtMs > 0;
+
+      allow delete: if false;
+    }
   }
 }
