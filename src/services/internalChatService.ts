@@ -176,11 +176,11 @@ async function deletePendingBlob(clientMessageId: string): Promise<void> {
   });
 }
 
-async function getBearerHeaders(): Promise<Record<string, string>> {
+async function getBearerHeaders(forceRefresh = false): Promise<Record<string, string>> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   try {
     if (auth?.currentUser) {
-      const token = await auth.currentUser.getIdToken();
+      const token = await auth.currentUser.getIdToken(forceRefresh);
       if (token) headers.Authorization = `Bearer ${token}`;
     }
   } catch {
@@ -636,17 +636,25 @@ async function postFabiReplyIfMentioned(params: {
       .filter(Boolean)
       .join('\n');
 
-    const headers = await getBearerHeaders();
-    const res = await fetch('/api/askGeminiAssistant', {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        userMessage: promptText,
-        currentModule: 'MENSAJERIA',
-        userName: params.senderProfile.displayName,
-        currentActivity: `Participación bajo mención @Fabi en ${params.conversation.title}`,
-      }),
+    const requestBody = JSON.stringify({
+      userMessage: promptText,
+      currentModule: 'MENSAJERIA',
+      userName: params.senderProfile.displayName,
+      currentActivity: `Participación bajo mención @Fabi en ${params.conversation.title}`,
     });
+    const executeFabiChatFetch = async (forceRefresh: boolean) => {
+      const headers = await getBearerHeaders(forceRefresh);
+      return fetch('/api/askGeminiAssistant', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers,
+        body: requestBody,
+      });
+    };
+    let res = await executeFabiChatFetch(false);
+    if (res.status === 401 || res.status === 502 || res.status === 503 || res.status === 504) {
+      res = await executeFabiChatFetch(res.status === 401);
+    }
 
     const data = res.ok ? await res.json() : null;
     const replyText =

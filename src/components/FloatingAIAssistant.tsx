@@ -430,25 +430,36 @@ export const FloatingAIAssistant: React.FC<FloatingAIAssistantProps> = ({
         try {
           const t0 = performance.now();
           const { getAuthHeaders } = await import('../utils/authHeaders');
-          const diagHeaders = await getAuthHeaders({
-            'Content-Type': 'application/json',
-            Accept: 'application/json',
+          const diagPayload = JSON.stringify({
+            userMessage: '/diagnostico',
+            currentModule: effectiveModule,
+            pantalla_actual: pantallaActual,
+            userRole: effectiveRole,
+            userName: displayName,
+            currentActivity,
+            liveContext,
           });
-          const testRes = await fetch('/api/askGeminiAssistant', {
-            method: 'POST',
-            credentials: 'same-origin',
-            headers: diagHeaders,
-            body: JSON.stringify({
-              userMessage: '/diagnostico',
-              currentModule: effectiveModule,
-              pantalla_actual: pantallaActual,
-              userRole: effectiveRole,
-              userName: displayName,
-              currentActivity,
-              liveContext,
-            }),
-            signal: diagController.signal,
-          });
+          const executeDiagFetch = async (forceRefresh: boolean) => {
+            const diagHeaders = await getAuthHeaders(
+              {
+                'Content-Type': 'application/json',
+                Accept: 'application/json',
+              },
+              { forceRefresh }
+            );
+            return fetch('/api/askGeminiAssistant', {
+              method: 'POST',
+              credentials: 'same-origin',
+              headers: diagHeaders,
+              body: diagPayload,
+              signal: diagController.signal,
+            });
+          };
+
+          let testRes = await executeDiagFetch(false);
+          if (testRes.status === 401 || testRes.status === 502 || testRes.status === 503 || testRes.status === 504) {
+            testRes = await executeDiagFetch(testRes.status === 401);
+          }
           clearTimeout(diagTimeoutId);
           serverLatency = Math.round(performance.now() - t0);
           if (testRes.ok) {
@@ -557,13 +568,19 @@ Fecha: ${new Date().toLocaleString()}
       ]);
     };
 
-    // Sin conexión: respuesta inmediata desde el Vault local con datos vivos en caché
-    if (!navigator.onLine || !isOnline) {
+    // Sin conexión real: respuesta inmediata desde el Vault local con datos vivos en caché.
+    // Si navigator.onLine volvió a true tras reposo del teléfono, sincronizar estado isOnline en vez de caer a local.
+    const browserOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+    if (browserOffline) {
+      if (isOnline) setIsOnline(false);
       setTimeout(() => {
         deliverLocalFallback(true);
         setIsTyping(false);
       }, 150);
       return;
+    }
+    if (!isOnline) {
+      setIsOnline(true);
     }
 
     const controller = new AbortController();
@@ -583,26 +600,39 @@ Fecha: ${new Date().toLocaleString()}
 
       try {
         const { getAuthHeaders } = await import('../utils/authHeaders');
-        const chatHeaders = await getAuthHeaders({
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
+        const requestBody = JSON.stringify({
+          userMessage: textToSend,
+          currentModule: effectiveModule,
+          pantalla_actual: pantallaActual,
+          userRole: effectiveRole,
+          userName: displayName,
+          currentActivity,
+          liveContext,
+          chatHistory: priorHistory,
         });
-        const res = await fetch('/api/askGeminiAssistant', {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: chatHeaders,
-          body: JSON.stringify({
-            userMessage: textToSend,
-            currentModule: effectiveModule,
-            pantalla_actual: pantallaActual,
-            userRole: effectiveRole,
-            userName: displayName,
-            currentActivity,
-            liveContext,
-            chatHistory: priorHistory,
-          }),
-          signal: controller.signal,
-        });
+
+        const executeAssistantFetch = async (forceRefresh: boolean) => {
+          const chatHeaders = await getAuthHeaders(
+            {
+              'Content-Type': 'application/json',
+              Accept: 'application/json',
+            },
+            { forceRefresh }
+          );
+          return fetch('/api/askGeminiAssistant', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: chatHeaders,
+            body: requestBody,
+            signal: controller.signal,
+          });
+        };
+
+        let res = await executeAssistantFetch(false);
+        // Recuperación automática ante token Firebase expirado (401 en pestañas largas/móvil) o cold-start transitorio (502/503/504)
+        if (res.status === 401 || res.status === 502 || res.status === 503 || res.status === 504) {
+          res = await executeAssistantFetch(res.status === 401);
+        }
 
         clearTimeout(timeoutId);
 

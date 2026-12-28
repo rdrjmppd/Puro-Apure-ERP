@@ -186,7 +186,23 @@ export async function verifyFirebaseBearerToken(
 
   try {
     if (hasAdminCredentials) {
-      decoded = (await admin.auth().verifyIdToken(token)) as Record<string, any>;
+      try {
+        decoded = (await admin.auth().verifyIdToken(token)) as Record<string, any>;
+      } catch (adminErr: any) {
+        const code = String(adminErr?.code || '');
+        const msg = String(adminErr?.message || '');
+        const isDefinitiveTokenRejection =
+          code === 'auth/id-token-expired' ||
+          code === 'auth/id-token-revoked' ||
+          code === 'auth/argument-error' ||
+          msg.includes('expired') ||
+          msg.includes('revoked');
+        if (isDefinitiveTokenRejection) {
+          throw adminErr;
+        }
+        // Fallback criptográfico equivalente (RS256 + x509 Google + exp/aud/iss) si ADC/Admin SDK falla por IAM/metadatos
+        decoded = await verifyJwtWithPublicCerts(token);
+      }
     } else {
       decoded = await verifyJwtWithPublicCerts(token);
     }

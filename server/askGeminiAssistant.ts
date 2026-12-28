@@ -425,14 +425,15 @@ export async function askGeminiAssistantHandler(
         (modelName === FABI_PRIMARY_MODEL ? FABI_PRIMARY_TIMEOUT_MS : FABI_BACKUP_TIMEOUT_MS);
 
       try {
-        // gemini-3.5-flash-lite (principal interactivo): thinking_level 'low', timeout 15 s
-        // gemini-helium (respaldo analítico): thinking_level 'low' (sin temperature/top_p), timeout acotado 13 s
+        // gemini-3.5-flash-lite (principal interactivo): thinking_level 'low' (~0.7-1.2 s), timeout 15 s
+        // gemini-helium (respaldo analítico): thinking_level 'minimal' (~10 s vs >65 s en 'low'), timeout acotado 13 s
+        const modelThinkingLevel = modelName === FABI_PRIMARY_MODEL ? 'low' : 'minimal';
         const interactionPromise = ai.interactions.create({
           model: modelName,
           input: interactionInput,
           system_instruction: systemInstruction,
           generation_config: {
-            thinking_level: 'low',
+            thinking_level: modelThinkingLevel,
           },
           store: false,
         });

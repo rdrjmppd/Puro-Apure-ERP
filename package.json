@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx tests/test-biological-dynamic-variables.ts && tsx tests/test-purchasing-alerts.ts && tsx tests/e2e-offline-resilience.ts && tsx tests/test-security-secrets.ts && tsx tests/test-security-rules-and-api.ts && tsx tests/test-credentials-and-pin.ts && tsx tests/test-phase03-regressions.ts && tsx tests/test-fabi-vault-and-context.ts && tsx tests/test-fabi-contextual.ts && tsx tests/test-vendedor-sales-collections.ts && tsx tests/test-internal-chat.ts && tsx tests/test-historical-load-and-bcv.ts",
+    "test": "tsx tests/test-biological-dynamic-variables.ts && tsx tests/test-purchasing-alerts.ts && tsx tests/e2e-offline-resilience.ts && tsx tests/test-security-secrets.ts && tsx tests/test-security-rules-and-api.ts && tsx tests/test-credentials-and-pin.ts && tsx tests/test-phase03-regressions.ts && tsx tests/test-fabi-vault-and-context.ts && tsx tests/test-fabi-contextual.ts && tsx tests/test-vendedor-sales-collections.ts && tsx tests/test-internal-chat.ts && tsx tests/test-historical-load-and-bcv.ts && tsx tests/test-fabi-dec28-knowledge.ts",
     "test:e2e": "tsx tests/e2e-offline-resilience.ts"
   },
   "dependencies": {

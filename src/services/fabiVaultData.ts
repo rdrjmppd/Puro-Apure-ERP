@@ -15,6 +15,7 @@ export type FabiVaultModuleId =
   | 'DASHBOARD'
   | 'INVENTARIOS'
   | 'VENTAS_COBRANZA'
+  | 'MENSAJERIA'
   | 'FINANZAS'
   | 'COMPRAS_CXP'
   | 'CRM'
@@ -76,7 +77,7 @@ export interface FabiVaultModuleDoc {
   roleFaqs: FabiVaultRoleFaq[];
 }
 
-export const FABI_VAULT_VERSION = 'v3.1-vault-11-modulos';
+export const FABI_VAULT_VERSION = 'v3.2-vault-12-modulos-2026-12-28';
 
 export const FABI_VAULT_MODULES: Record<FabiVaultModuleId, FabiVaultModuleDoc> = {
   // ==========================================================================
@@ -232,6 +233,8 @@ export const FABI_VAULT_MODULES: Record<FabiVaultModuleId, FabiVaultModuleDoc> =
       'pesaje', 'romana', 'balanza', 'bascula', 'control diario', 'mortalidad', 'bajas',
       'saco', 'sacos', 'alimento', 'comida', 'beneficio', 'matadero', 'canal', 'desposte',
       'curva de crecimiento', 'gdp', 'fcr', 'adquisicion externa', 'nacimiento interno',
+      'registrar lote pasado', 'lote pasado', 'lotes pasados', 'historial y rentabilidad',
+      'carga historica', 'historico libreta', 's/n-historico', 'cuenta aparte', 'monto del libro',
     ],
     flows: [
       {
@@ -268,6 +271,17 @@ export const FABI_VAULT_MODULES: Record<FabiVaultModuleId, FabiVaultModuleDoc> =
         ],
         nextAction: 'Verifica el porcentaje de rendimiento en canal y descarga la ficha si corresponde.',
       },
+      {
+        name: 'Registrar Lote Pasado en Historial y Rentabilidad (Carga Histórica)',
+        roles: ['ADMIN', 'SUPERADMIN'],
+        steps: [
+          'Entra en **"Inventarios & Granja"** y abre la pestaña **"Historial y Rentabilidad"**.',
+          'Pulsa **"Registrar Lote Pasado"** (habilitado para cuentas **ADMIN** y **SUPERADMIN** sin necesidad de PIN; el PIN es exclusivo para gobernanza sensible).',
+          'Completa especie, fechas (marcando fechas estimadas si aplica), cantidades, costos y ventas; puedes dejar campos opcionales vacíos (como `notas`, raza o `cantidadSacosOKilosAlimento`) porque la corrección publicada el 28 dic 2026 guarda sin errores.',
+          'Aplica los criterios oficiales de carga histórica: proveedor **HISTÓRICO LIBRETA** y factura **S/N-HISTORICO** en gastos sin factura, ceros declarados, cerdos marcados **CUENTA APARTE**, descripción libre consistente hasta catálogo oficial, saldos como cuentas por cobrar con cliente y fecha, y en fichas que no cuadran **el monto del libro manda**.',
+        ],
+        nextAction: 'Confirma el mensaje de guardado exitoso y revisa la rentabilidad consolidada del lote en Historial y Rentabilidad.',
+      },
     ],
     fields: [
       { name: 'Tipo de Ingreso', meaning: 'Define si el lote nació en granja (NACIMIENTO_INTERNO) o llegó ya iniciado (ADQUISICION_EXTERNA con edad inicial).' },
@@ -275,6 +289,7 @@ export const FABI_VAULT_MODULES: Record<FabiVaultModuleId, FabiVaultModuleDoc> =
       { name: 'Peso Bruto (kg) y Deducción de Merma (kg)', meaning: 'En aves no se descuenta merma; en cerdos se resta la merma configurable (0 a 35 kg; valor base 18 kg) para obtener peso neto facturable.', validation: 'En cerdos, peso bruto debe superar la merma.' },
       { name: 'Bajas / Mortalidad del Día', meaning: 'Cantidad de animales fallecidos en la jornada; obligatorio escribir 0 si no hubo bajas.', validation: 'Entero >= 0.' },
       { name: 'Sacos de Alimento y Precio por Saco', meaning: 'Consumo de alimento del lote; el precio por saco es configurable (valor base $40.00 USD si no se personaliza).' },
+      { name: 'Campos opcionales en Registrar Lote Pasado', meaning: 'Notas, línea genética/raza y cantidad de sacos o kilos de alimento pueden quedar vacíos sin generar error al guardar (corrección del 28 dic 2026).' },
     ],
     frequentErrors: [
       {
@@ -324,6 +339,16 @@ export const FABI_VAULT_MODULES: Record<FabiVaultModuleId, FabiVaultModuleDoc> =
         configurableValues: 'Merma configurable de 0.00 a 35.00 kg (base 18.00 kg), precio neto configurable (base $6.00 USD/kg), sacos y precio por saco configurables (base 4 sacos × $40.00 USD).',
       },
       {
+        name: 'Registrar Lote Pasado sin PIN y con campos opcionales vacíos (28 dic 2026)',
+        detail: 'En Inventarios & Granja → Historial y Rentabilidad, Registrar Lote Pasado guarda camadas históricas con campos opcionales vacíos y con cuenta ADMIN sin PIN; el PIN es exclusivo para gobernanza sensible.',
+        configurableValues: 'Permitido para ADMIN y SUPERADMIN en la colección lotes_historicos (corrección publicada el 28 dic 2026).',
+      },
+      {
+        name: 'Convenciones Oficiales de Carga Histórica (28 dic 2026)',
+        detail: 'Gastos sin factura: proveedor HISTÓRICO LIBRETA y factura S/N-HISTORICO; fechas estimadas marcadas; ceros declarados; cerdos marcados CUENTA APARTE; descripción libre consistente hasta catálogo oficial; saldos como cuentas por cobrar con cliente y fecha; en fichas que no cuadran, el monto del libro manda.',
+        configurableValues: 'Reglas vigentes de trazabilidad contable histórica en Puro Apure ERP.',
+      },
+      {
         name: 'Control de stock concurrente',
         detail: 'Los descuentos y recepciones de almacén usan transacciones atómicas para evitar descuadres cuando dos operadores registran a la vez.',
         configurableValues: 'Stock siempre >= 0; alerta roja automática al llegar a 0 o bajo punto crítico.',
@@ -353,6 +378,35 @@ export const FABI_VAULT_MODULES: Record<FabiVaultModuleId, FabiVaultModuleDoc> =
           'En **Cerdos**: ciclo máximo de 150 días; en Adquisición Externa el ciclo restante es `150 - edad inicial`, aplicando merma configurable (base 18 kg) sobre el peso bruto.',
         ],
         nextAction: 'Abre la pestaña de la especie en **"Inventarios & Granja"** para ver el ciclo restante de tus lotes activos.',
+      },
+      {
+        question: '¿Cómo funciona Registrar Lote Pasado en Historial y Rentabilidad?',
+        roles: ['ADMIN', 'SUPERADMIN'],
+        keywords: ['registrar lote pasado', 'lote pasado', 'historial y rentabilidad', 'campos vacios lote pasado', 'admin sin pin'],
+        directAnswer: 'Registrar Lote Pasado (en Inventarios & Granja → Historial y Rentabilidad) ya guarda camadas históricas incluso con campos opcionales vacíos y con cuenta ADMIN sin necesidad de PIN (corrección publicada el 28 dic 2026).',
+        steps: [
+          'Entra a **"Inventarios & Granja"** y abre la pestaña **"Historial y Rentabilidad"**.',
+          'Pulsa **"Registrar Lote Pasado"** con tu cuenta **ADMIN** o **SUPERADMIN** (no requiere PIN; el PIN es solo para gobernanza sensible).',
+          'Completa los datos de la camada cerrada; los campos opcionales como notas o cantidad de sacos/kilos de alimento pueden quedar vacíos sin fallar.',
+          'Pulsa guardar y espera la confirmación real en pantalla.',
+        ],
+        nextAction: 'Abre **"Historial y Rentabilidad"** y registra tu próxima camada pasada aplicando las convenciones de carga histórica.',
+      },
+      {
+        question: '¿Cuáles son las reglas para la carga histórica (gastos sin factura, cerdos, saldos y fichas que no cuadran)?',
+        roles: ['ADMIN', 'SUPERADMIN'],
+        keywords: ['carga historica', 'historico libreta', 's/n-historico', 'cuenta aparte', 'monto del libro', 'gastos sin factura', 'fechas estimadas', 'ceros declarados', 'fichas que no cuadran'],
+        directAnswer: 'La carga histórica sigue 7 reglas oficiales al 28 dic 2026 para mantener trazabilidad contable exacta sin inventar ni distorsionar el libro.',
+        steps: [
+          '**Gastos sin factura:** usa proveedor **HISTÓRICO LIBRETA** y factura **S/N-HISTORICO**.',
+          '**Fechas estimadas:** déjalas siempre **marcadas** explícitamente como estimadas.',
+          '**Ceros:** los **ceros van declarados** explícitamente (no omitidos).',
+          '**Cerdos:** márcalos como **CUENTA APARTE**.',
+          '**Descripción:** usa **descripción libre consistente** hasta contar con el catálogo oficial.',
+          '**Saldos pendientes:** cárgalos como **cuentas por cobrar con cliente y fecha**.',
+          '**Fichas que no cuadran:** **el monto del libro manda** como cifra oficial.',
+        ],
+        nextAction: 'Aplica estas 7 convenciones al cargar tus registros históricos en Historial y Rentabilidad, Compras o Ventas.',
       },
     ],
   },
@@ -475,6 +529,105 @@ export const FABI_VAULT_MODULES: Record<FabiVaultModuleId, FabiVaultModuleDoc> =
           'Si se cobra después de la fecha planificada o la fecha ya venció sin cobro total, el sistema lo marca **Atrasado** e indica los días exactos de atraso.',
         ],
         nextAction: 'Registra cada cobro apenas lo recibas para mantener tu indicador de cobros al día exacto.',
+      },
+    ],
+  },
+
+  // ==========================================================================
+  // 2C. MENSAJERÍA INTERNA DEL EQUIPO (CHAT GRUPAL Y PRIVADOS INMUTABLES)
+  // ==========================================================================
+  MENSAJERIA: {
+    id: 'MENSAJERIA',
+    title: 'Mensajería Interna (Chat Grupal y Privados)',
+    appModuleKeys: ['MENSAJERIA', 'CHAT_INTERNO'],
+    allowedRoles: ['SUPERADMIN', 'ADMIN', 'VENDEDOR', 'OBRERO', 'USUARIO'],
+    restrictedToAdmin: false,
+    summary:
+      'Canal interno en tiempo real con Chat Grupal General para todos y chats privados 1:1, mensajes inmutables con autor y fecha/hora, límite de 500 mensajes por chat con rotación automática, menciones @Fabi bajo demanda y solo mensajes de texto sin adjuntos (proyecto sin plan Blaze).',
+    keywords: [
+      'mensajeria', 'mensajeria interna', 'chat interno', 'chat grupal', 'chat privado',
+      'mensajes privados', 'menciones', 'mencion', '@fabi', '500 mensajes', 'inmutable',
+      'borrar mensaje', 'editar mensaje', 'adjuntos chat', 'plan blaze', 'blaze', 'equipo',
+    ],
+    flows: [
+      {
+        name: 'Escribir en el Chat Grupal General o iniciar un chat privado 1:1',
+        roles: ['SUPERADMIN', 'ADMIN', 'VENDEDOR', 'OBRERO', 'USUARIO'],
+        steps: [
+          'Abre **"Mensajería Interna"** en el menú lateral izquierdo.',
+          'Elige **"Chat Grupal General"** (todos los usuarios entran, escriben y leen) o inicia un **chat privado 1:1** con otro integrante del equipo.',
+          'Escribe tu mensaje de texto (actualmente solo texto sin archivos adjuntos porque el proyecto no tiene plan Blaze). Puedes usar `@usuario`, `@Fabi` (solo responde bajo mención) o enlazar un registro concreto (`#LOTE`, `#VENTA`, `#COBRO`, `#COMPRA`).',
+          'Envía el mensaje: queda guardado con tu usuario registrado, fecha y hora exacta, sin posibilidad de editar ni borrar.',
+        ],
+        nextAction: 'Si necesitas corregir algo que escribiste, envía un mensaje nuevo aclaratorio para mantener la trazabilidad intacta.',
+      },
+    ],
+    fields: [
+      { name: 'Chat Grupal General y Privados 1:1', meaning: 'El grupal es visible para todos los usuarios; los privados son visibles solo entre sus dos participantes (únicamente SUPERADMIN puede auditar privados ajenos en modo solo lectura).' },
+      { name: 'Inmutabilidad y Trazabilidad', meaning: 'Ningún mensaje se puede editar ni borrar; cada mensaje registra autor autenticado, rol y fecha/hora exacta.' },
+      { name: 'Tope de 500 mensajes por chat', meaning: 'El chat grupal y cada chat privado conservan hasta 500 mensajes por separado; al superar 500 se rota automáticamente el mensaje más antiguo.' },
+      { name: 'Adjuntos (Estado Actual)', meaning: 'Actualmente solo se permiten mensajes de texto sin adjuntos porque el proyecto Firebase no tiene plan Blaze activo.' },
+    ],
+    frequentErrors: [
+      {
+        id: 'chat_no_attachments_blaze',
+        symptom: 'No puedo subir archivos o adjuntos en Mensajería Interna',
+        keywords: ['adjunto chat', 'subir archivo chat', 'no puedo adjuntar', 'plan blaze', 'storage chat'],
+        probableCause: 'Actualmente el chat interno funciona únicamente con mensajes de texto sin adjuntos porque el proyecto Firebase no cuenta con plan Blaze (Storage no activo en producción).',
+        solutionSteps: [
+          'Envía la información por texto en el hilo indicando el código del registro o usando el enlace directo (`#LOTE`, `#VENTA`, `#COBRO` o `#COMPRA`).',
+          'Cuando se active el plan Blaze en Firebase se podrán habilitar los adjuntos permitidos.',
+        ],
+        nextAction: 'Deja la trazabilidad escrita directamente en el chat enlazando el registro correspondiente.',
+      },
+      {
+        id: 'chat_cannot_edit_delete',
+        symptom: 'No aparece botón para editar o borrar un mensaje del chat interno',
+        keywords: ['borrar mensaje', 'eliminar mensaje', 'editar mensaje', 'corregir mensaje chat'],
+        probableCause: 'Por política de trazabilidad y auditoría, todos los mensajes del chat interno (grupal y privados) son estrictamente inmutables.',
+        solutionSteps: [
+          'No es posible borrar ni editar mensajes ya enviados.',
+          'Envía un mensaje nuevo indicando la corrección o aclaratoria para que quede registrado con fecha y hora.',
+        ],
+        nextAction: 'Publica un mensaje nuevo con la aclaratoria en el mismo hilo.',
+      },
+    ],
+    businessRules: [
+      {
+        name: 'Chat grupal, privados e inmutabilidad total',
+        detail: 'Todos los usuarios participan en el Chat Grupal General y pueden abrir privados 1:1; ningún mensaje se borra ni se edita y todos muestran autor y fecha/hora.',
+        configurableValues: 'Solo SUPERADMIN puede auditar chats privados ajenos.',
+      },
+      {
+        name: 'Tope 500, @Fabi bajo mención y sin adjuntos por falta de Blaze',
+        detail: 'Cada chat guarda hasta 500 mensajes con rotación automática del más antiguo; @Fabi interviene solo si la mencionan explícitamente; actualmente opera solo con mensajes de texto sin adjuntos porque no hay plan Blaze.',
+        configurableValues: 'Incluye avisos al iniciar sesión por menciones/mensajes pendientes y cola offline sin duplicados.',
+      },
+    ],
+    roleFaqs: [
+      {
+        question: '¿Cómo funciona el chat interno (Mensajería Interna) y permite adjuntos?',
+        roles: ['SUPERADMIN', 'ADMIN', 'VENDEDOR', 'OBRERO', 'USUARIO'],
+        keywords: ['chat interno', 'mensajeria interna', 'permite adjuntos', 'como funciona el chat', 'blaze', '500 mensajes'],
+        directAnswer: 'Sí existe Mensajería Interna: tiene Chat Grupal General para todos y chats privados 1:1 con mensajes inmutables (autor y fecha/hora), límite de 500 mensajes por chat, @Fabi solo bajo mención, y actualmente solo mensajes de texto sin adjuntos porque no hay plan Blaze.',
+        steps: [
+          'Entra a **"Mensajería Interna"** en el menú lateral para usar el **Chat Grupal General** o un **chat privado 1:1**.',
+          'Los mensajes no se pueden editar ni borrar (correcciones como mensajes nuevos) y cada chat conserva hasta **500 mensajes** con rotación automática del más antiguo.',
+          'Menciona **@Fabi** solo cuando quieras mi apoyo en el hilo; los adjuntos no están activos hoy porque el proyecto no tiene plan **Blaze**.',
+          'Solo **SUPERADMIN** puede auditar privados ajenos; si escribes sin internet, queda en cola y se envía sin duplicados al volver la señal.',
+        ],
+        nextAction: 'Abre **"Mensajería Interna"** en el menú lateral para escribir en el Chat Grupal o iniciar un privado.',
+      },
+      {
+        question: '¿Cuándo participa Fabi en el chat interno?',
+        roles: ['SUPERADMIN', 'ADMIN', 'VENDEDOR', 'OBRERO', 'USUARIO'],
+        keywords: ['fabi en el chat', 'mencionar a fabi', '@fabi', 'participa fabi'],
+        directAnswer: 'En Mensajería Interna solo participo cuando alguien me menciona explícitamente con @Fabi dentro del mensaje, para responder sin interrumpir ni reemplazar la conversación humana.',
+        steps: [
+          'Escribe `@Fabi` seguido de tu pregunta o duda en el Chat Grupal o en un privado.',
+          'Si quieres hablar de un dato exacto, enlaza también el registro con `#LOTE`, `#VENTA`, `#COBRO` o `#COMPRA`.',
+        ],
+        nextAction: 'Mencióname con `@Fabi` únicamente cuando necesites apoyo puntual dentro del hilo.',
       },
     ],
   },
@@ -1217,6 +1370,11 @@ export const FABI_VAULT_MODULES: Record<FabiVaultModuleId, FabiVaultModuleDoc> =
         detail: 'Ningún usuario puede cambiarse su propio rol a ADMIN o SUPERADMIN ni leer el listado completo de usuarios si no es administrador.',
         configurableValues: 'Roles permitidos: SUPERADMIN, ADMIN, VENDEDOR, OBRERO, USUARIO.',
       },
+      {
+        name: 'Alcance del PIN Administrativo (solo gobernanza sensible)',
+        detail: 'El PIN administrativo se exige únicamente para acciones sensibles de gobernanza (Gobernanza IAM). NO se pide PIN para Registrar Lote Pasado ni para carga operativa diaria (lotes históricos, ventas, cobros, gastos e insumos) en cuentas ADMIN o SUPERADMIN.',
+        configurableValues: 'Corrección de permisos publicada el 28 dic 2026.',
+      },
     ],
     roleFaqs: [
       {
@@ -1403,6 +1561,30 @@ export const FABI_MODULE_UI_METADATA: Record<string, FabiModuleUiMetadata> = {
       '¿Cómo registro una venta por cuotas o a crédito?',
       '¿Cómo calcula el sistema si un cobro está atrasado?',
       '¿Dónde hago seguimiento comercial por vendedor?',
+    ],
+  },
+  MENSAJERIA: {
+    label: 'Mensajería Interna',
+    iconDesc: 'Chat grupal y privados inmutables (500 mensajes, @Fabi bajo mención, solo texto sin Blaze)',
+    vaultId: 'MENSAJERIA',
+    obreroSuggestions: [
+      '¿Cómo funciona el chat interno y permite adjuntos?',
+      '¿Cuándo participa Fabi en el chat interno?',
+      '¿Por qué no puedo borrar un mensaje del chat?',
+    ],
+    vendedorSuggestions: [
+      '¿Cómo funciona el chat interno y permite adjuntos?',
+      '¿Cuándo participa Fabi en el chat interno?',
+      '¿Qué pasa si envío un mensaje sin internet?',
+    ],
+    usuarioSuggestions: [
+      '¿Cómo funciona el chat interno y permite adjuntos?',
+      '¿Cuándo participa Fabi en el chat interno?',
+    ],
+    adminSuggestions: [
+      '¿Cómo funciona el chat interno y permite adjuntos?',
+      '¿Cuándo participa Fabi en el chat interno?',
+      '¿Quién puede ver los chats privados de otros usuarios?',
     ],
   },
   INVENTARIOS: {
@@ -1618,13 +1800,14 @@ export function resolveVaultModuleId(appModuleKey?: string): FabiVaultModuleId {
   const key = String(appModuleKey || 'PANEL_CONTROL').toUpperCase().trim();
   const direct = FABI_MODULE_UI_METADATA[key]?.vaultId;
   if (direct) return direct;
+  if (key.includes('MENSAJ') || key.includes('CHAT')) return 'MENSAJERIA';
   if (key.includes('VENTA') || key.includes('COBRAN')) return 'VENTAS_COBRANZA';
   if (key.includes('COMPRAS') || key.includes('CXP')) return 'COMPRAS_CXP';
   if (key.includes('OCR')) return 'OCR';
   if (key.includes('CRM') || key.includes('WHATSAPP')) return 'CRM';
   if (key.includes('ALERT')) return 'ALERTAS';
   if (key.includes('RRHH') || key.includes('NOMINA')) return 'RRHH';
-  if (key.includes('INVENT') || key.includes('GRANJA')) return 'INVENTARIOS';
+  if (key.includes('INVENT') || key.includes('GRANJA') || key.includes('HISTOR')) return 'INVENTARIOS';
   if (key.includes('FINANZ') || key.includes('BCV')) return 'FINANZAS';
   if (key.includes('GOBERN') || key.includes('ESQUEM')) return 'GOBERNANZA';
   if (key.includes('OFFLINE') || key.includes('AUDIT') || key.includes('TELEM')) return 'OFFLINE';

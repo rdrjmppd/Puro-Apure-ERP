@@ -123,15 +123,15 @@ export function isAdminOrSuperAdmin(role: FabiRole): boolean {
 export function getRolePermissionsSummary(role: FabiRole): string {
   switch (role) {
     case 'SUPERADMIN':
-      return 'Autoridad total: operaciones de granja, ventas y cobranza, finanzas bimonetarias, Compras/CxP, CRM WhatsApp, OCR, RRHH/Nómina, gobernanza de usuarios, branding y esquemas.';
+      return 'Autoridad total: operaciones de granja, ventas y cobranza, Mensajería Interna (incluyendo auditoría de privados ajenos), finanzas bimonetarias, Compras/CxP, CRM WhatsApp, OCR, RRHH/Nómina, gobernanza de usuarios, branding y esquemas.';
     case 'ADMIN':
-      return 'Gestión operativa y administrativa: inventario/lotes, Panel Ejecutivo/P&L, ventas y cobranza, finanzas BCV, Compras/CxP, CRM WhatsApp, OCR y RRHH/Nómina (sin creación de cuentas root ni edición de branding/esquemas).';
+      return 'Gestión operativa y administrativa: inventario/lotes (incluyendo Registrar Lote Pasado sin PIN), Panel Ejecutivo/P&L, ventas y cobranza, Mensajería Interna (grupal y privados propios), finanzas BCV, Compras/CxP, CRM WhatsApp, OCR y RRHH/Nómina (sin creación de cuentas root ni edición de branding/esquemas).';
     case 'VENDEDOR':
-      return 'Gestión comercial propia: Panel Comercial y módulo Ventas y Cobranza (registro de ventas propias, plan de pagos, cobros propios y agenda propia de visitas/llamadas). Sin acceso a Finanzas BCV, Biomasa y Lotes, Compras/CxP, RRHH, CRM WhatsApp, Gobernanza IAM ni datos de otros vendedores.';
+      return 'Gestión comercial propia: Panel Comercial, módulo Ventas y Cobranza (ventas propias, plan de pagos, cobros y agenda propia) y Mensajería Interna (grupal y privados propios). Sin acceso a Finanzas BCV, Biomasa y Lotes, Compras/CxP, RRHH, CRM WhatsApp, Gobernanza IAM ni datos de otros vendedores.';
     case 'OBRERO':
-      return 'Operación de granja: lotes activos, pesajes, controles diarios, consumo de insumos y alertas de almacén. Sin acceso a finanzas, EBITDA, facturas CxP, nómina de terceros, CRM ni datos de otros usuarios.';
+      return 'Operación de granja: lotes activos, pesajes, controles diarios, consumo de insumos, alertas de almacén y Mensajería Interna (grupal y privados propios). Sin acceso a finanzas, EBITDA, facturas CxP, nómina de terceros, CRM ni datos de otros usuarios.';
     default:
-      return 'Acceso básico: orientación general de la plataforma y perfil propio. Sin acceso a lotes, inventario, ventas, finanzas, compras, CRM, RRHH ni datos de otros usuarios.';
+      return 'Acceso básico: orientación general de la plataforma, Mensajería Interna (grupal y privados propios) y perfil propio. Sin acceso a lotes, inventario, ventas, finanzas, compras, CRM, RRHH ni datos de otros usuarios.';
   }
 }
 

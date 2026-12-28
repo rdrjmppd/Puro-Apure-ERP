@@ -53,12 +53,12 @@ export const FABI_MODEL_CATALOG_METADATA: readonly FabiModelMetadata[] = [
     tier: 'free_verified',
     role: 'analytical_backup',
     status: 'active',
-    thinkingLevel: 'low',
+    thinkingLevel: 'minimal',
     timeoutMs: FABI_BACKUP_TIMEOUT_MS,
     sourceUrl: 'https://ai.google.dev/gemini-api/docs/models',
     verifiedDate: '2026-12-27',
     notes:
-      'Modelo analítico de respaldo automático de nivel gratuito con timeout acotado (13 s) ante indisponibilidad o cuota del modelo principal.',
+      'Modelo analítico de respaldo automático de nivel gratuito con thinking_level minimal y timeout acotado (13 s) para evitar bloqueos de >60 s ante indisponibilidad del modelo principal.',
   },
 ] as const;
 
