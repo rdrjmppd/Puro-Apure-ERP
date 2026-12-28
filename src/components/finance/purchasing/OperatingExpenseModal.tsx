@@ -228,6 +228,11 @@ export const OperatingExpenseModal: React.FC<OperatingExpenseModalProps> = ({
 
     setIsSubmitting(true);
     try {
+      const trimmedComprobante = numeroComprobante.trim();
+      const resolvedComprobante =
+        trimmedComprobante || (tipoRegistro === 'HISTORICO_RETROACTIVO' ? 'S/F' : '');
+      const trimmedRif = proveedorRifCedula.trim();
+
       const expensePayload: Omit<OperatingExpense, 'id' | 'createdAt' | 'updatedAt' | 'idempotencyKey'> = {
         tipoRegistro,
         fecha,
@@ -235,14 +240,18 @@ export const OperatingExpenseModal: React.FC<OperatingExpenseModalProps> = ({
         naturaleza,
         concepto: concepto.trim(),
         descripcionDetallada: descripcionDetallada.trim() || concepto.trim(),
-        numeroComprobante: numeroComprobante.trim() || (tipoRegistro === 'HISTORICO_RETROACTIVO' ? 'S/F' : undefined),
-        tieneComprobanteFisico: !!numeroComprobante.trim() || !!comprobanteUrl,
-        comprobanteUrl,
+        ...(resolvedComprobante ? { numeroComprobante: resolvedComprobante } : {}),
+        tieneComprobanteFisico: !!trimmedComprobante || !!comprobanteUrl,
+        ...(comprobanteUrl ? { comprobanteUrl } : {}),
         proveedorComercio: proveedorComercio.trim() || 'Comercio Local / Caja Chica',
-        proveedorRifCedula: proveedorRifCedula.trim() || undefined,
+        ...(trimmedRif ? { proveedorRifCedula: trimmedRif } : {}),
         montoUSD: centsRound(parsedMontoUSD),
-        tasaBcv: bcvRate > 0 ? bcvRate : undefined,
-        montoVES: bcvRate > 0 ? centsRound(parsedMontoUSD * bcvRate) : undefined,
+        ...(bcvRate > 0
+          ? {
+              tasaBcv: bcvRate,
+              montoVES: centsRound(parsedMontoUSD * bcvRate),
+            }
+          : {}),
         metodoPago,
         cuentaOrigen,
         estadoPago: 'PAGADO',
@@ -250,16 +259,19 @@ export const OperatingExpenseModal: React.FC<OperatingExpenseModalProps> = ({
         createdBy: userId,
       };
 
-      if (expenseToEdit) {
-        await ExpensesService.updateExpense(expenseToEdit.id, expensePayload);
-      } else {
-        await ExpensesService.createExpense(expensePayload, userId);
+      const result = expenseToEdit
+        ? await ExpensesService.updateExpense(expenseToEdit.id, expensePayload)
+        : await ExpensesService.createExpense(expensePayload, userId);
+
+      if (!result.success) {
+        setFormError(result.error || 'No se pudo guardar el gasto en la base de datos.');
+        return;
       }
 
       onExpenseSaved();
       onClose();
     } catch (err: any) {
-      setFormError(err.message || 'Error al guardar el gasto en la base de datos.');
+      setFormError(err?.message || 'Error al guardar el gasto en la base de datos.');
     } finally {
       setIsSubmitting(false);
     }

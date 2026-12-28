@@ -23,6 +23,11 @@ import {
 import { db } from '../firebase/config';
 import { offlineSyncEngine } from './offlineSyncEngine';
 import {
+  sanitizeFirestorePayload,
+  isNonRetryableFirestoreError,
+  formatFirestoreWriteError,
+} from '../utils/sanitizeFirestorePayload';
+import {
   OperatingExpense,
   HistoricalConsolidatedPnl,
   GastoCategoria,
@@ -87,30 +92,33 @@ export class ExpensesService {
   static async createExpense(
     data: Omit<OperatingExpense, 'id' | 'createdAt' | 'updatedAt' | 'idempotencyKey'>,
     userId: string = 'admin'
-  ): Promise<{ success: boolean; id: string; error?: string }> {
+  ): Promise<{ success: boolean; id: string; offlineQueued?: boolean; error?: string }> {
     const now = Date.now();
     const id = `EXP-${data.fecha.replace(/-/g, '')}-${Math.random().toString(36).substring(2, 7).toUpperCase()}`;
     const idempotencyKey = `IDEMP-${id}-${now}`;
 
-    // Aritmética financiera restrictiva
+    // Aritmética financiera restrictiva sin campos undefined
     const montoUSD = centsRound(Number(data.montoUSD) || 0);
     const tasaBcv = Number(data.tasaBcv) > 0 ? Number(data.tasaBcv) : undefined;
-    const montoVES = tasaBcv ? centsRound(montoUSD * tasaBcv) : (data.montoVES ? centsRound(data.montoVES) : undefined);
+    const montoVES = tasaBcv
+      ? centsRound(montoUSD * tasaBcv)
+      : (data.montoVES && Number(data.montoVES) > 0 ? centsRound(data.montoVES) : undefined);
+    const numComp = data.numeroComprobante?.trim() || (data.tipoRegistro === 'HISTORICO_RETROACTIVO' ? 'S/F' : undefined);
 
-    const expenseRecord: OperatingExpense = {
+    const expenseRecord = sanitizeFirestorePayload<OperatingExpense>({
       ...data,
       id,
       idempotencyKey,
       montoUSD,
-      montoVES,
-      tasaBcv,
-      numeroComprobante: data.numeroComprobante?.trim() || (data.tipoRegistro === 'HISTORICO_RETROACTIVO' ? 'S/F' : undefined),
+      ...(tasaBcv !== undefined ? { tasaBcv } : {}),
+      ...(montoVES !== undefined ? { montoVES } : {}),
+      ...(numComp !== undefined ? { numeroComprobante: numComp } : {}),
       tieneComprobanteFisico: !!data.numeroComprobante?.trim() || !!data.comprobanteUrl,
       descripcionDetallada: data.descripcionDetallada?.trim() || data.concepto.trim(),
       createdAt: now,
       updatedAt: now,
       createdBy: userId,
-    };
+    });
 
     try {
       const docRef = doc(db, EXPENSES_COLLECTION, id);
@@ -119,19 +127,27 @@ export class ExpensesService {
         await offlineSyncEngine.enqueueMutation(EXPENSES_COLLECTION, id, 'SET', expenseRecord, {
           offline: true,
         });
-      } else {
-        await setDoc(docRef, expenseRecord);
+        return { success: true, id, offlineQueued: true };
       }
 
-      return { success: true, id };
+      await setDoc(docRef, expenseRecord);
+      return { success: true, id, offlineQueued: false };
     } catch (err: any) {
-      console.error('[ExpensesService] Error al crear gasto:', err);
-      // Respaldo en IndexedDB ante error de red
+      if (isNonRetryableFirestoreError(err)) {
+        console.error('[ExpensesService] Escritura de gasto rechazada por Firestore:', err);
+        return {
+          success: false,
+          id,
+          error: formatFirestoreWriteError(err, 'el gasto operativo'),
+        };
+      }
+      console.error('[ExpensesService] Error de red al crear gasto, encolando offline:', err);
+      // Respaldo en IndexedDB únicamente ante error de red
       try {
         await offlineSyncEngine.enqueueMutation(EXPENSES_COLLECTION, id, 'SET', expenseRecord, {
           offline: true,
         });
-        return { success: true, id };
+        return { success: true, id, offlineQueued: true };
       } catch (e: any) {
         return { success: false, id, error: e.message || err.message };
       }
@@ -147,23 +163,24 @@ export class ExpensesService {
   ): Promise<{ success: boolean; error?: string }> {
     try {
       const docRef = doc(db, EXPENSES_COLLECTION, id);
-      const payload: Partial<OperatingExpense> = {
+      const rawPayload: Partial<OperatingExpense> = {
         ...updates,
         updatedAt: Date.now(),
       };
 
       if (updates.montoUSD !== undefined) {
-        payload.montoUSD = centsRound(Number(updates.montoUSD) || 0);
+        rawPayload.montoUSD = centsRound(Number(updates.montoUSD) || 0);
         if (updates.tasaBcv && updates.tasaBcv > 0) {
-          payload.montoVES = centsRound(payload.montoUSD * updates.tasaBcv);
+          rawPayload.montoVES = centsRound(rawPayload.montoUSD * updates.tasaBcv);
         }
       }
 
+      const payload = sanitizeFirestorePayload(rawPayload);
       await updateDoc(docRef, payload);
       return { success: true };
     } catch (err: any) {
       console.error('[ExpensesService] Error al actualizar gasto:', err);
-      return { success: false, error: err.message };
+      return { success: false, error: formatFirestoreWriteError(err, 'el gasto operativo') };
     }
   }
 

@@ -6,6 +6,7 @@ import { FinanceService } from './financeService';
 import { BiologicalBatch, FarmBiologicalControl, InventoryItem } from '../types/inventory';
 import { DualEntity, PaymentRecord, BillingInvoice, InvoiceItem } from '../types/finance';
 import { triggerDirectBlobDownload } from '../utils/pdfTemplateEngine';
+import { sanitizeFirestorePayload } from '../utils/sanitizeFirestorePayload';
 
 export interface AgroErpBackupPayload {
   version: string;
@@ -106,38 +107,44 @@ export class BackupRestoreService {
 
       // Restaurar lotes
       for (const b of batches) {
-        await setDoc(doc(db, 'batches', b.id), b, { merge: true });
-        await offlineSyncEngine.enqueueMutation('batches', b.id, 'SET', b);
+        const clean = sanitizeFirestorePayload(b);
+        await setDoc(doc(db, 'batches', clean.id), clean, { merge: true });
+        await offlineSyncEngine.enqueueMutation('batches', clean.id, 'SET', clean);
       }
 
       // Restaurar inventario
       for (const inv of inventory) {
-        await setDoc(doc(db, 'inventory', inv.id), inv, { merge: true });
-        await offlineSyncEngine.enqueueMutation('inventory', inv.id, 'SET', inv);
+        const clean = sanitizeFirestorePayload(inv);
+        await setDoc(doc(db, 'inventory', clean.id), clean, { merge: true });
+        await offlineSyncEngine.enqueueMutation('inventory', clean.id, 'SET', clean);
       }
 
       // Restaurar controles biológicos
       for (const fc of farmControls) {
-        await setDoc(doc(db, 'farm_controls', fc.id), fc, { merge: true });
-        await offlineSyncEngine.enqueueMutation('farm_controls', fc.id, 'SET', fc);
+        const clean = sanitizeFirestorePayload(fc);
+        await setDoc(doc(db, 'farm_controls', clean.id), clean, { merge: true });
+        await offlineSyncEngine.enqueueMutation('farm_controls', clean.id, 'SET', clean);
       }
 
       // Restaurar pagos
       for (const p of payments) {
-        await setDoc(doc(db, 'payments', p.id), p, { merge: true });
-        await offlineSyncEngine.enqueueMutation('payments', p.id, 'SET', p);
+        const clean = sanitizeFirestorePayload(p);
+        await setDoc(doc(db, 'payments', clean.id), clean, { merge: true });
+        await offlineSyncEngine.enqueueMutation('payments', clean.id, 'SET', clean);
       }
 
       // Restaurar entidades duales
       for (const de of dualEntities) {
-        await setDoc(doc(db, 'dual_entities', de.id), de, { merge: true });
-        await offlineSyncEngine.enqueueMutation('dual_entities', de.id, 'SET', de);
+        const clean = sanitizeFirestorePayload(de);
+        await setDoc(doc(db, 'dual_entities', clean.id), clean, { merge: true });
+        await offlineSyncEngine.enqueueMutation('dual_entities', clean.id, 'SET', clean);
       }
 
       // Restaurar facturas proforma
       for (const inv of invoices) {
-        await setDoc(doc(db, 'billing_invoices', inv.id), inv, { merge: true });
-        await offlineSyncEngine.enqueueMutation('billing_invoices', inv.id, 'SET', inv);
+        const clean = sanitizeFirestorePayload(inv);
+        await setDoc(doc(db, 'billing_invoices', clean.id), clean, { merge: true });
+        await offlineSyncEngine.enqueueMutation('billing_invoices', clean.id, 'SET', clean);
       }
 
       return {

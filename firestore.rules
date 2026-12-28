@@ -37,22 +37,28 @@ service cloud.firestore {
     // Role Resolvers: SUPERADMIN (Root Authority)
     function isSuperAdmin() {
       return isSignedIn() && (
-        (request.auth.token.email == 'rdrj.mppd@gmail.com' && request.auth.token.email_verified == true) ||
+        (request.auth.token.keys().hasAll(['email', 'email_verified']) && request.auth.token.email == 'rdrj.mppd@gmail.com' && request.auth.token.email_verified == true) ||
         (request.auth.token.keys().hasAny(['role']) && request.auth.token.role == 'SUPERADMIN') ||
         (request.auth.token.keys().hasAny(['isSuperAdmin']) && request.auth.token.isSuperAdmin == true) ||
-        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'SUPERADMIN')
+        (
+          exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.keys().hasAny(['role']) &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'SUPERADMIN'
+        )
       );
     }
 
-    // Role Resolvers: ADMIN (Management Tier)
+    // Role Resolvers: ADMIN (Management Tier — incluye SUPERADMIN y ADMIN, sin PIN para carga operativa)
     function isAdmin() {
       return isSignedIn() && (
         isSuperAdmin() ||
-        (request.auth.token.keys().hasAny(['role']) && request.auth.token.role == 'ADMIN') ||
+        (request.auth.token.keys().hasAny(['role']) && request.auth.token.role in ['ADMIN', 'SUPERADMIN']) ||
         (request.auth.token.keys().hasAny(['isAdmin']) && request.auth.token.isAdmin == true) ||
-        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['ADMIN', 'SUPERADMIN'])
+        (
+          exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.keys().hasAny(['role']) &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['ADMIN', 'SUPERADMIN']
+        )
       );
     }
 
@@ -61,8 +67,11 @@ service cloud.firestore {
       return isSignedIn() && !isAdmin() && (
         (request.auth.token.keys().hasAny(['role']) && request.auth.token.role == 'VENDEDOR') ||
         (request.auth.token.keys().hasAny(['isVendedor']) && request.auth.token.isVendedor == true) ||
-        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'VENDEDOR')
+        (
+          exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.keys().hasAny(['role']) &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'VENDEDOR'
+        )
       );
     }
 
@@ -71,8 +80,11 @@ service cloud.firestore {
       return isSignedIn() && !isAdmin() && !isVendedor() && (
         (request.auth.token.keys().hasAny(['role']) && request.auth.token.role == 'OBRERO') ||
         (request.auth.token.keys().hasAny(['isObrero']) && request.auth.token.isObrero == true) ||
-        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'OBRERO')
+        (
+          exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.keys().hasAny(['role']) &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'OBRERO'
+        )
       );
     }
 
@@ -200,7 +212,7 @@ service cloud.firestore {
     }
 
     // ==========================================
-    // 5.1 Historical Biological Batches (VENDEDOR DENEGADO)
+    // 5.1 Historical Biological Batches (ADMIN y SUPERADMIN sin PIN; VENDEDOR DENEGADO)
     // ==========================================
     match /lotes_historicos/{loteId} {
       allow read: if isAdmin() || isObrero();
@@ -208,6 +220,7 @@ service cloud.firestore {
         && isValidId(loteId)
         && incoming().especie in ['AVICOLA', 'PORCINO']
         && incoming().codigoLoteHistorico is string
+        && incoming().codigoLoteHistorico.size() > 0
         && incoming().cantidadAnimalesInicial is number
         && incoming().cantidadAnimalesInicial > 0;
       allow delete: if isSuperAdmin();
@@ -333,7 +346,7 @@ service cloud.firestore {
         && incoming().rateUSD_VES is number && incoming().rateUSD_VES > 0;
     }
 
-    // 7.6 Compras y Cuentas por Pagar (CxP — VENDEDOR DENEGADO)
+    // 7.6 Compras y Cuentas por Pagar (CxP — ADMIN y SUPERADMIN sin PIN; VENDEDOR DENEGADO)
     match /supplier_terms/{entityId} {
       allow read: if isAdmin();
       allow write: if isAdmin() && isValidId(entityId)
@@ -341,7 +354,7 @@ service cloud.firestore {
         && incoming().diasGracia is int && incoming().diasGracia >= 0
         && incoming().tasaMoraPorcentaje is number
         && incoming().tasaMoraPorcentaje >= 0 && incoming().tasaMoraPorcentaje <= 100
-        && incoming().notaRiesgoManual is string && incoming().notaRiesgoManual.size() <= 500;
+        && (!incoming().keys().hasAny(['notaRiesgoManual']) || (incoming().notaRiesgoManual is string && incoming().notaRiesgoManual.size() <= 500));
       allow delete: if isSuperAdmin();
     }
 
@@ -349,7 +362,9 @@ service cloud.firestore {
       allow read: if isAdmin();
       allow create: if isAdmin() && isValidId(invoiceId)
         && incoming().totalUSD is number && incoming().totalUSD > 0
-        && incoming().saldoPendienteUSD == incoming().totalUSD
+        && incoming().saldoPendienteUSD is number
+        && incoming().saldoPendienteUSD >= 0
+        && incoming().saldoPendienteUSD <= incoming().totalUSD
         && incoming().tasaBcv is number && incoming().tasaBcv > 0;
       allow update: if isAdmin()
         && incoming().saldoPendienteUSD is number && incoming().saldoPendienteUSD >= 0

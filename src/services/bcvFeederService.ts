@@ -1,12 +1,19 @@
 /**
  * Puro Apure ERP - Motor Canónico de Extracción y Sincronización Cambiaria (BCV)
  * Fase 2: Suscripción Reactiva Frontend y Tolerancia Offline-First (IndexedDB / Service Worker)
+ * Blindaje RBAC: El navegador usa caché local IndexedDB y /api/fetchBCVRate sin escribir
+ * en colecciones protegidas de Firestore cuando el usuario no tiene permiso de escritura.
  */
 
 import { doc, getDoc, setDoc, collection, query, where, orderBy, limit, getDocs } from 'firebase/firestore';
 import { db } from '../firebase/config';
 import { BcvRateRecord } from '../types/finance';
 import { offlineSyncEngine } from './offlineSyncEngine';
+import {
+  sanitizeFirestorePayload,
+  isFirestorePermissionError,
+  isNonRetryableFirestoreError,
+} from '../utils/sanitizeFirestorePayload';
 
 const RATES_COLLECTION = 'exchange_rates';
 const BCV_DOC_ID = 'bcv_latest';
@@ -26,9 +33,20 @@ export interface BcvSyncResult {
 
 export class BcvFeederService {
   private static syncInProgress: Promise<BcvSyncResult> | null = null;
+  private static firestoreReadDenied = false;
+  private static firestoreHistoryWriteDenied = false;
+
+  /**
+   * Reinicia banderas internas de diagnóstico (útil para pruebas unitarias o cambio de sesión).
+   */
+  static resetPermissionGuards(): void {
+    this.firestoreReadDenied = false;
+    this.firestoreHistoryWriteDenied = false;
+  }
 
   /**
    * Ejecuta la sincronización autorizada invocando la Cloud Function fetchBCVRate.
+   * Persiste en caché local IndexedDB sin disparar escrituras no autorizadas en Firestore.
    * Si el sistema está sin conexión y la sincronización es manual, lanza una excepción capturable
    * para desplegar el modal "Sin conexión. Se utiliza la última tasa en caché".
    */
@@ -40,29 +58,54 @@ export class BcvFeederService {
     this.syncInProgress = (async (): Promise<BcvSyncResult> => {
       const now = Date.now();
       const docRef = doc(db, RATES_COLLECTION, BCV_DOC_ID);
-      const isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
+      const isOnline =
+        typeof navigator !== 'undefined' && typeof navigator.onLine === 'boolean'
+          ? navigator.onLine
+          : true;
 
-      // Si no es forzado, evaluar frescura del documento en Firestore o IndexedDB
+      // Si no es forzado, evaluar primero frescura en IndexedDB local (cero riesgo de permission-denied)
       if (!force) {
         try {
-          const snap = await getDoc(docRef);
-          if (snap.exists()) {
-            const data = snap.data() as BcvRateRecord;
-            const isFresh = data.rateUSD_VES > 0 && now - data.timestamp < STALE_THRESHOLD_MS;
-            if (isFresh) {
-              await offlineSyncEngine.setCachedItem(OFFLINE_CACHE_KEY, data);
-              return {
-                success: true,
-                rate: data.rateUSD_VES,
-                date: data.date,
-                source: data.source,
-                timestamp: data.timestamp,
-                isStale: false,
-              };
+          const localCached = await offlineSyncEngine.getCachedItem<BcvRateRecord>(OFFLINE_CACHE_KEY);
+          if (localCached && localCached.rateUSD_VES > 0 && now - localCached.timestamp < STALE_THRESHOLD_MS) {
+            return {
+              success: true,
+              rate: localCached.rateUSD_VES,
+              date: localCached.date,
+              source: localCached.source,
+              timestamp: localCached.timestamp,
+              isStale: false,
+            };
+          }
+        } catch {
+          // Continuar con lectura remota
+        }
+
+        if (!this.firestoreReadDenied) {
+          try {
+            const snap = await getDoc(docRef);
+            if (snap.exists()) {
+              const data = snap.data() as BcvRateRecord;
+              const isFresh = data.rateUSD_VES > 0 && now - data.timestamp < STALE_THRESHOLD_MS;
+              if (isFresh) {
+                await offlineSyncEngine.setCachedItem(OFFLINE_CACHE_KEY, data);
+                return {
+                  success: true,
+                  rate: data.rateUSD_VES,
+                  date: data.date,
+                  source: data.source,
+                  timestamp: data.timestamp,
+                  isStale: false,
+                };
+              }
+            }
+          } catch (e) {
+            if (isFirestorePermissionError(e)) {
+              this.firestoreReadDenied = true;
+            } else {
+              console.warn('[BcvFeeder] Error al consultar Firestore local:', e);
             }
           }
-        } catch (e) {
-          console.warn('[BcvFeeder] Error al consultar Firestore local:', e);
         }
       }
 
@@ -84,31 +127,16 @@ export class BcvFeederService {
         if (cfResponse.ok) {
           const cfData = await cfResponse.json();
           if (cfData.success && typeof cfData.rate === 'number' && cfData.rate > 0) {
-            const resultRecord: BcvRateRecord = {
+            const resultRecord: BcvRateRecord = sanitizeFirestorePayload({
               date: cfData.date || new Date().toISOString().split('T')[0],
               rateUSD_VES: Number(cfData.rate.toFixed(4)),
               timestamp: now,
               source: cfData.source || 'Banco Central de Venezuela (Cloud Function fetchBCVRate)',
-            };
+            });
 
-            // 1. Sobrescribir documento centralizado en Firestore y almacenar snapshot histórico
-            try {
-              const histDocRef = doc(db, RATES_HISTORY_COLLECTION, resultRecord.date);
-              Promise.all([
-                setDoc(docRef, resultRecord),
-                setDoc(histDocRef, resultRecord, { merge: true }),
-              ])
-                .then(() => {
-                  console.log('[BcvFeeder] Firestore centralizado e histórico actualizados.');
-                })
-                .catch((fsErr) => {
-                  console.warn('[BcvFeeder] Firestore local cache write fallback:', fsErr);
-                });
-            } catch (fireAndForgetErr) {
-              console.warn('[BcvFeeder] Error despachando escritura a Firestore:', fireAndForgetErr);
-            }
-
-            // 2. Persistir en IndexedDB para disponibilidad 100% Offline-First
+            // Persistir exclusivamente en caché local IndexedDB para disponibilidad 100% Offline-First.
+            // No se ejecutan escrituras cliente en exchange_rates / exchange_rates_history para evitar
+            // errores repetidos permission-denied en sesiones sin privilegios de escritura cambiaria.
             await offlineSyncEngine.setCachedItem(OFFLINE_CACHE_KEY, resultRecord);
             await offlineSyncEngine.setCachedItem(`bcv_rate_date_${resultRecord.date}`, resultRecord);
 
@@ -147,24 +175,30 @@ export class BcvFeederService {
         };
       }
 
-      // Tier 3: Fallback a Firestore existente aunque sea stale
-      try {
-        const snap = await getDoc(docRef);
-        if (snap.exists()) {
-          const data = snap.data() as BcvRateRecord;
-          if (data.rateUSD_VES > 0) {
-            return {
-              success: true,
-              rate: data.rateUSD_VES,
-              date: data.date,
-              source: `${data.source} (Offline / En Caché)`,
-              timestamp: data.timestamp,
-              isStale: now - data.timestamp > STALE_THRESHOLD_MS,
-            };
+      // Tier 3: Fallback a Firestore existente aunque sea stale (solo si lectura permitida)
+      if (!this.firestoreReadDenied) {
+        try {
+          const snap = await getDoc(docRef);
+          if (snap.exists()) {
+            const data = snap.data() as BcvRateRecord;
+            if (data.rateUSD_VES > 0) {
+              return {
+                success: true,
+                rate: data.rateUSD_VES,
+                date: data.date,
+                source: `${data.source} (Offline / En Caché)`,
+                timestamp: data.timestamp,
+                isStale: now - data.timestamp > STALE_THRESHOLD_MS,
+              };
+            }
+          }
+        } catch (tier3Err) {
+          if (isFirestorePermissionError(tier3Err)) {
+            this.firestoreReadDenied = true;
+          } else {
+            console.warn('[BcvFeeder] Imposible recuperar tasa de Firestore:', tier3Err);
           }
         }
-      } catch (tier3Err) {
-        console.error('[BcvFeeder] Imposible recuperar tasa de Firestore:', tier3Err);
       }
 
       return {
@@ -202,35 +236,41 @@ export class BcvFeederService {
       console.warn('[BcvFeeder] Error leyendo tasa histórica de IndexedDB:', e);
     }
 
-    // Si hay conexión o Firestore local está disponible
-    try {
-      const histDocRef = doc(db, RATES_HISTORY_COLLECTION, dateString);
-      const snap = await getDoc(histDocRef);
-      if (snap.exists()) {
-        const data = snap.data() as BcvRateRecord;
-        if (data.rateUSD_VES > 0) {
-          await offlineSyncEngine.setCachedItem(cacheKey, data);
-          return data.rateUSD_VES;
+    // Si hay conexión y Firestore no devolvió permission-denied previamente
+    if (!this.firestoreReadDenied) {
+      try {
+        const histDocRef = doc(db, RATES_HISTORY_COLLECTION, dateString);
+        const snap = await getDoc(histDocRef);
+        if (snap.exists()) {
+          const data = snap.data() as BcvRateRecord;
+          if (data.rateUSD_VES > 0) {
+            await offlineSyncEngine.setCachedItem(cacheKey, data);
+            return data.rateUSD_VES;
+          }
         }
-      }
 
-      // Si no existe para la fecha exacta, buscar la fecha más cercana anterior (lógica de fines de semana y feriados BCV)
-      const q = query(
-        collection(db, RATES_HISTORY_COLLECTION),
-        where('date', '<=', dateString),
-        orderBy('date', 'desc'),
-        limit(1)
-      );
-      const querySnap = await getDocs(q);
-      if (!querySnap.empty) {
-        const data = querySnap.docs[0].data() as BcvRateRecord;
-        if (data.rateUSD_VES > 0) {
-          await offlineSyncEngine.setCachedItem(cacheKey, data);
-          return data.rateUSD_VES;
+        // Si no existe para la fecha exacta, buscar la fecha más cercana anterior (lógica de fines de semana y feriados BCV)
+        const q = query(
+          collection(db, RATES_HISTORY_COLLECTION),
+          where('date', '<=', dateString),
+          orderBy('date', 'desc'),
+          limit(1)
+        );
+        const querySnap = await getDocs(q);
+        if (!querySnap.empty) {
+          const data = querySnap.docs[0].data() as BcvRateRecord;
+          if (data.rateUSD_VES > 0) {
+            await offlineSyncEngine.setCachedItem(cacheKey, data);
+            return data.rateUSD_VES;
+          }
+        }
+      } catch (err) {
+        if (isFirestorePermissionError(err)) {
+          this.firestoreReadDenied = true;
+        } else {
+          console.warn(`[BcvFeeder] Consulta histórica Firestore no disponible para fecha ${dateString}:`, err);
         }
       }
-    } catch (err) {
-      console.warn(`[BcvFeeder] Consulta histórica Firestore no disponible para fecha ${dateString}:`, err);
     }
 
     // Fallback de contingencia: última tasa en caché
@@ -240,6 +280,8 @@ export class BcvFeederService {
 
   /**
    * Registra manualmente o sincroniza una tasa histórica para una fecha pasada.
+   * Guarda siempre en caché local IndexedDB; si Firestore deniega escritura (permission-denied),
+   * no encola reintentos en offlineSyncEngine ni repite errores en consola.
    */
   static async recordHistoricalRate(
     dateString: string,
@@ -247,17 +289,21 @@ export class BcvFeederService {
     source = 'Manual / Registro Histórico'
   ): Promise<void> {
     if (!dateString || rate <= 0) return;
-    const record: BcvRateRecord = {
+    const record: BcvRateRecord = sanitizeFirestorePayload({
       date: dateString,
       rateUSD_VES: Number(rate.toFixed(4)),
       timestamp: Date.now(),
       source,
-    };
+    });
 
     const cacheKey = `bcv_rate_date_${dateString}`;
     await offlineSyncEngine.setCachedItem(cacheKey, record);
 
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    if (this.firestoreHistoryWriteDenied) {
+      return;
+    }
+
+    if (typeof navigator !== 'undefined' && typeof navigator.onLine === 'boolean' && !navigator.onLine) {
       await offlineSyncEngine.enqueueMutation(
         RATES_HISTORY_COLLECTION,
         dateString,
@@ -272,7 +318,11 @@ export class BcvFeederService {
       const histDocRef = doc(db, RATES_HISTORY_COLLECTION, dateString);
       await setDoc(histDocRef, record, { merge: true });
     } catch (err) {
-      console.warn('[BcvFeeder] Fallo al persistir tasa histórica online, encolando offline:', err);
+      if (isFirestorePermissionError(err) || isNonRetryableFirestoreError(err)) {
+        this.firestoreHistoryWriteDenied = true;
+        return;
+      }
+      console.warn('[BcvFeeder] Fallo de red al persistir tasa histórica, encolando offline:', err);
       await offlineSyncEngine.enqueueMutation(
         RATES_HISTORY_COLLECTION,
         dateString,
@@ -291,3 +341,4 @@ export class BcvFeederService {
     return cached?.rateUSD_VES || 0;
   }
 }
+

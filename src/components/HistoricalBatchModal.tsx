@@ -30,7 +30,7 @@ interface HistoricalBatchModalProps {
   isOpen: boolean;
   onClose: () => void;
   batchToEdit?: HistoricalBatchRecord | null;
-  onSaved: () => void;
+  onSaved: (meta?: { offlineQueued?: boolean }) => void;
   userId: string;
 }
 
@@ -314,13 +314,20 @@ export const HistoricalBatchModal: React.FC<HistoricalBatchModalProps> = ({
 
     setIsSaving(true);
     try {
+      const trimmedGenetica = lineaGeneticaRaza.trim();
+      const trimmedNotas = notas.trim();
+      const parsedAlimento =
+        Number.isFinite(Number(cantidadSacosOKilosAlimento))
+          ? Number(cantidadSacosOKilosAlimento)
+          : null;
+
       const record: HistoricalBatchRecord = {
         id: batchToEdit?.id || `HIST-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
         codigoLoteHistorico: codigoLoteHistorico.trim(),
         especie,
         tipoOrigenHistorico,
         sexoParvadaPiara,
-        lineaGeneticaRaza: lineaGeneticaRaza.trim() || undefined,
+        ...(trimmedGenetica ? { lineaGeneticaRaza: trimmedGenetica } : {}),
         fechaInicioLote,
         fechaBeneficioCierre,
         cantidadAnimalesInicial: Number(cantidadAnimalesInicial),
@@ -328,7 +335,9 @@ export const HistoricalBatchModal: React.FC<HistoricalBatchModalProps> = ({
         pesoGlobalInicialKg: centsRound(Number(pesoGlobalInicialKg)),
         montoPagadoCompraUsd: centsRound(Number(montoPagadoCompraUsd)),
         costoAlimentosUsd: centsRound(Number(costoAlimentosUsd)),
-        cantidadSacosOKilosAlimento: cantidadSacosOKilosAlimento ? Number(cantidadSacosOKilosAlimento) : undefined,
+        ...(parsedAlimento !== null && parsedAlimento > 0
+          ? { cantidadSacosOKilosAlimento: parsedAlimento }
+          : {}),
         costoVacunasUsd: centsRound(Number(costoVacunasUsd)),
         costoOtrosInsumosUsd: centsRound(Number(costoOtrosInsumosUsd)),
         costoManoObraCuidadoresUsd: centsRound(Number(costoManoObraCuidadoresUsd)),
@@ -340,7 +349,7 @@ export const HistoricalBatchModal: React.FC<HistoricalBatchModalProps> = ({
         pesoGlobalNetoVendibleKg: computedPesoNetoKg,
         precioVentaPorKgUsd: centsRound(Number(precioVentaPorKgUsd)),
         montoTotalVentaUsd: centsRound(Number(montoTotalVentaUsd)),
-        notas: notas.trim() || undefined,
+        ...(trimmedNotas ? { notas: trimmedNotas } : {}),
         createdTimestamp: batchToEdit?.createdTimestamp || Date.now(),
         updatedTimestamp: Date.now(),
         createdBy: userId,
@@ -348,13 +357,13 @@ export const HistoricalBatchModal: React.FC<HistoricalBatchModalProps> = ({
 
       const result = await InventoryService.saveHistoricalBatch(record);
       if (result.success) {
-        onSaved();
+        onSaved({ offlineQueued: result.offlineQueued });
         onClose();
       } else {
-        setErrorMsg(result.error || 'Ocurrió un error al guardar el lote histórico.');
+        setErrorMsg(result.error || 'No se pudo guardar el lote histórico en Firestore.');
       }
     } catch (err: any) {
-      setErrorMsg(err.message || 'Error inesperado al persistir el registro.');
+      setErrorMsg(err?.message || 'Error inesperado al persistir el registro.');
     } finally {
       setIsSaving(false);
     }

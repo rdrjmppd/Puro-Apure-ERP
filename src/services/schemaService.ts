@@ -15,6 +15,11 @@ import {
 } from 'firebase/firestore';
 import { db } from '../firebase/config';
 import { offlineSyncEngine } from './offlineSyncEngine';
+import {
+  sanitizeFirestorePayload,
+  isNonRetryableFirestoreError,
+  formatFirestoreWriteError,
+} from '../utils/sanitizeFirestorePayload';
 import { DynamicSchemaField, SchemaTargetModule } from '../types/schema';
 
 const COLLECTION_NAME = 'system_schemas';
@@ -272,21 +277,23 @@ export class SchemaService {
       throw new Error(`El nombre de campo "${field.fieldName}" está reservado o contiene caracteres inválidos.`);
     }
 
-    // 2. Sanitizar cadenas de texto contra inyección HTML/Script
-    const sanitizedField: DynamicSchemaField = {
+    // 2. Sanitizar cadenas de texto contra inyección HTML/Script y eliminar claves undefined
+    const cleanedOptions = field.options
+      ? field.options
+          .split(',')
+          .map((opt) => escapeHtmlString(opt.trim()))
+          .filter(Boolean)
+          .join(', ')
+      : '';
+
+    const sanitizedField = sanitizeFirestorePayload<DynamicSchemaField>({
       ...field,
       fieldName: field.fieldName.trim().toLowerCase(),
       fieldLabel: escapeHtmlString(field.fieldLabel),
-      description: field.description ? escapeHtmlString(field.description) : undefined,
-      defaultValue: field.defaultValue ? escapeHtmlString(field.defaultValue) : undefined,
-      options: field.options
-        ? field.options
-            .split(',')
-            .map((opt) => escapeHtmlString(opt.trim()))
-            .filter(Boolean)
-            .join(', ')
-        : undefined,
-    };
+      ...(field.description ? { description: escapeHtmlString(field.description) } : {}),
+      ...(field.defaultValue ? { defaultValue: escapeHtmlString(field.defaultValue) } : {}),
+      ...(cleanedOptions ? { options: cleanedOptions } : {}),
+    });
 
     try {
       const docRef = doc(db, COLLECTION_NAME, sanitizedField.id);
@@ -297,7 +304,11 @@ export class SchemaService {
       await offlineSyncEngine.setCachedItem(CACHE_KEY, this.memoryCache);
       return true;
     } catch (e) {
-      console.warn('[SchemaService] Error guardando esquema en Firestore, aplicando en caché:', e);
+      if (isNonRetryableFirestoreError(e)) {
+        console.error('[SchemaService] Escritura de esquema rechazada por Firestore:', e);
+        throw new Error(formatFirestoreWriteError(e, 'el campo de esquema dinámico'));
+      }
+      console.warn('[SchemaService] Error de red guardando esquema en Firestore, aplicando en caché:', e);
       this.memoryCache = [sanitizedField, ...this.memoryCache.filter((s) => s.id !== sanitizedField.id)];
       await offlineSyncEngine.setCachedItem(CACHE_KEY, this.memoryCache);
       return true;

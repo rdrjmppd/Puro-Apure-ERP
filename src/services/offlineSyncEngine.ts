@@ -15,7 +15,10 @@ import {
   increment,
 } from 'firebase/firestore';
 import { db } from '../firebase/config';
-import { sanitizeFirestorePayload } from '../utils/sanitizeFirestorePayload';
+import {
+  sanitizeFirestorePayload,
+  isNonRetryableFirestoreError,
+} from '../utils/sanitizeFirestorePayload';
 
 /**
  * Compresión RLE determinista libre de corrupción para payloads JSON.
@@ -546,26 +549,35 @@ class OfflineSyncEngine {
           await this.removeQueuedMutations(idb, processedIds);
           syncedCount += processedIds.length;
         } catch (commitErr) {
-          console.warn('[OfflineSyncEngine] Batch commit falló o rechazado por red/Firestore:', commitErr);
-          errorCount += processedIds.length;
+          const isNonRetryable = isNonRetryableFirestoreError(commitErr);
           const errMsg = commitErr instanceof Error ? commitErr.message : String(commitErr);
+          console.warn(
+            isNonRetryable
+              ? '[OfflineSyncEngine] Mutación rechazada permanentemente por Firestore (aislando en DLQ):'
+              : '[OfflineSyncEngine] Batch commit falló o rechazado por red/Firestore:',
+            errMsg
+          );
+          errorCount += processedIds.length;
 
           // P0: Erradicación de Queue-Lock y Aislamiento de Poison-Pills
-          // Si una mutación acumula 5 intentos fallidos, se aísla en DLQ para permitir que la cola fluya
+          // Errores no reintentables (invalid-argument, permission-denied) se aíslan de inmediato en DLQ;
+          // errores de red se aíslan tras 5 intentos fallidos para permitir que la cola fluya.
           for (const item of chunk) {
             if (!processedIds.includes(item.id)) continue;
             const newRetry = (item.retryCount || 0) + 1;
             item.retryCount = newRetry;
 
-            if (newRetry >= 5) {
+            if (isNonRetryable || newRetry >= 5) {
               await this.moveToDeadLetterQueue(idb, item, errMsg);
               await this.removeQueuedMutations(idb, [item.id]);
-              console.error(`[OfflineSyncEngine] Poison-Pill aislada en DLQ tras 5 intentos: ${item.collectionName}/${item.docId}`);
+              console.error(
+                `[OfflineSyncEngine] Mutación aislada en DLQ (${isNonRetryable ? 'error no reintentable' : '5 intentos'}): ${item.collectionName}/${item.docId}`
+              );
             } else {
               await this.updateQueuedMutation(idb, item);
             }
           }
-          break; // Detener el bucle de chunks en esta ronda si hubo fallo de red
+          break; // Detener el bucle de chunks en esta ronda si hubo fallo
         }
 
         // Rendimiento: Yield cooperativo entre chunks para preservar 60fps en la UI

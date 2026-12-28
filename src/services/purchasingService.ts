@@ -21,6 +21,11 @@ import {
 } from 'firebase/firestore';
 import { db } from '../firebase/config';
 import { offlineSyncEngine } from './offlineSyncEngine';
+import {
+  sanitizeFirestorePayload,
+  isNonRetryableFirestoreError,
+  formatFirestoreWriteError,
+} from '../utils/sanitizeFirestorePayload';
 import { centsRound } from './financialAnalyticsService';
 import { BcvFeederService } from './bcvFeederService';
 import { InventoryService } from './inventoryService';
@@ -94,26 +99,32 @@ export class PurchasingService {
       updatedBy: userId,
     };
 
+    const cleanPayload = sanitizeFirestorePayload(payload);
+
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       await offlineSyncEngine.enqueueMutation(
         SUPPLIER_TERMS_COLLECTION,
         terms.entityId,
         'SET',
-        payload,
+        cleanPayload,
         { offline: true }
       );
       return;
     }
 
     try {
-      await setDoc(docRef, payload, { merge: true });
+      await setDoc(docRef, cleanPayload, { merge: true });
     } catch (e) {
+      if (isNonRetryableFirestoreError(e)) {
+        console.error('[PurchasingService] Condiciones de proveedor rechazadas por Firestore:', e);
+        throw new Error(formatFirestoreWriteError(e, 'las condiciones del proveedor'));
+      }
       console.warn('Fallback offline para supplier terms:', e);
       await offlineSyncEngine.enqueueMutation(
         SUPPLIER_TERMS_COLLECTION,
         terms.entityId,
         'SET',
-        payload,
+        cleanPayload,
         { offline: true }
       );
     }
@@ -160,26 +171,32 @@ export class PurchasingService {
       updatedBy: userId,
     };
 
+    const cleanPayload = sanitizeFirestorePayload(payload);
+
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       await offlineSyncEngine.enqueueMutation(
         SUPPLY_ALERT_CONFIGS_COLLECTION,
         config.inventoryItemId,
         'SET',
-        payload,
+        cleanPayload,
         { offline: true }
       );
       return;
     }
 
     try {
-      await setDoc(docRef, payload, { merge: true });
+      await setDoc(docRef, cleanPayload, { merge: true });
     } catch (e) {
+      if (isNonRetryableFirestoreError(e)) {
+        console.error('[PurchasingService] Alerta de insumo rechazada por Firestore:', e);
+        throw new Error(formatFirestoreWriteError(e, 'la configuración de alerta de insumo'));
+      }
       console.warn('Fallback offline para supply alert config:', e);
       await offlineSyncEngine.enqueueMutation(
         SUPPLY_ALERT_CONFIGS_COLLECTION,
         config.inventoryItemId,
         'SET',
-        payload,
+        cleanPayload,
         { offline: true }
       );
     }
@@ -258,8 +275,9 @@ export class PurchasingService {
     };
 
     const docRef = doc(db, ENTITIES_COLLECTION, newId);
-    await setDoc(docRef, newEntity);
-    return newEntity;
+    const cleanEntity = sanitizeFirestorePayload(newEntity);
+    await setDoc(docRef, cleanEntity);
+    return cleanEntity;
   }
 
   // ==========================================================================
@@ -308,11 +326,14 @@ export class PurchasingService {
     const saldoPendienteUSD = isContado ? 0 : totalUSD;
     const estadoPago = isContado ? 'PAGADA' : 'PENDIENTE';
 
-    const invoice: PurchaseInvoice = {
+    const resolvedNotaRiesgo = (params.notaRiesgoManual || terms?.notaRiesgoManual || '').trim();
+    const trimmedControl = params.numeroControl?.trim();
+
+    const invoice = sanitizeFirestorePayload<PurchaseInvoice>({
       id: invoiceId,
       idempotencyKey,
       numeroFacturaProveedor: params.numeroFacturaProveedor,
-      numeroControl: params.numeroControl,
+      ...(trimmedControl ? { numeroControl: trimmedControl } : {}),
       proveedorId: params.proveedorId,
       proveedorNombre: params.proveedorNombre,
       proveedorRif: params.proveedorRif,
@@ -333,12 +354,12 @@ export class PurchasingService {
       saldoPendienteUSD,
       estadoPago,
       condicionesAplicadas,
-      notaRiesgoManual: params.notaRiesgoManual || terms?.notaRiesgoManual,
+      ...(resolvedNotaRiesgo ? { notaRiesgoManual: resolvedNotaRiesgo } : {}),
       inventarioAplicado: true,
       pagosIds: [],
       createdAt: Date.now(),
       createdBy: params.userId,
-    };
+    });
 
     const invoiceDocRef = doc(db, PURCHASE_INVOICES_COLLECTION, invoiceId);
     const entityDocRef = doc(db, ENTITIES_COLLECTION, params.proveedorId);
@@ -420,7 +441,11 @@ export class PurchasingService {
 
       return invoice;
     } catch (err) {
-      console.warn('Fallo en transacción de compra, encolando offline:', err);
+      if (isNonRetryableFirestoreError(err)) {
+        console.error('[PurchasingService] Factura de compra rechazada por Firestore:', err);
+        throw new Error(formatFirestoreWriteError(err, 'la factura de compra'));
+      }
+      console.warn('Fallo de red en transacción de compra, encolando offline:', err);
       await offlineSyncEngine.enqueueMutation(
         PURCHASE_INVOICES_COLLECTION,
         invoiceId,
@@ -698,6 +723,6 @@ export class PurchasingService {
       updatedBy: userId,
     };
     const paymentDocRef = doc(db, PAYMENTS_COLLECTION, paymentId);
-    await setDoc(paymentDocRef, paymentRecord);
+    await setDoc(paymentDocRef, sanitizeFirestorePayload(paymentRecord));
   }
 }

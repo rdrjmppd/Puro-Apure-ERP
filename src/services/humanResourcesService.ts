@@ -28,6 +28,11 @@ import {
 import { offlineSyncEngine } from './offlineSyncEngine';
 import { FinanceService } from './financeService';
 import { PaymentRecord, PaymentMode } from '../types/finance';
+import {
+  sanitizeFirestorePayload,
+  isNonRetryableFirestoreError,
+  formatFirestoreWriteError,
+} from '../utils/sanitizeFirestorePayload';
 
 export const HR_COLLECTION = 'human_resources';
 export const HR_STATS_DOC_ID = 'hr_stats';
@@ -144,28 +149,35 @@ export class HumanResourcesService {
       return { success: false, error: 'Firebase Firestore no inicializado.' };
     }
 
+    const now = Date.now();
+    const cleanRecord = sanitizeFirestorePayload<HumanResourceRecord>({
+      ...record,
+      lastUpdatedTimestamp: now,
+      updatedAt: new Date().toISOString(),
+      updatedBy,
+    });
+
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       await offlineSyncEngine.enqueueMutation(
         HR_COLLECTION,
-        record.id,
+        cleanRecord.id,
         isNew ? 'SET' : 'UPDATE',
-        record,
-        { action: 'HR_EMPLOYEE_SAVE', category: record.tipoContrato, offline: true }
+        cleanRecord,
+        { action: 'HR_EMPLOYEE_SAVE', category: cleanRecord.tipoContrato, offline: true }
       );
       return { success: true };
     }
 
     try {
       const batch = writeBatch(db);
-      const empRef = doc(db, HR_COLLECTION, record.id);
+      const empRef = doc(db, HR_COLLECTION, cleanRecord.id);
       const statsRef = doc(db, HR_COLLECTION, HR_STATS_DOC_ID);
 
-      const now = Date.now();
       record.lastUpdatedTimestamp = now;
-      record.updatedAt = new Date().toISOString();
+      record.updatedAt = cleanRecord.updatedAt;
       record.updatedBy = updatedBy;
 
-      batch.set(empRef, record, { merge: true });
+      batch.set(empRef, cleanRecord, { merge: true });
 
       // Calcular deltas atómicos para hr_stats
       if (isNew) {
@@ -300,18 +312,22 @@ export class HumanResourcesService {
       // Escritura exitosa en Firestore en modo online: no encolar para evitar Ghost Replay y doble consumo de I/O
       return { success: true };
     } catch (err: any) {
+      if (isNonRetryableFirestoreError(err)) {
+        console.error('[HR Service] Escritura de empleado rechazada por Firestore:', err);
+        return { success: false, error: formatFirestoreWriteError(err, 'el expediente de talento humano') };
+      }
       console.warn('[HR Service] Fallo de red en batch.commit, encolando en motor offline:', err);
       try {
         await offlineSyncEngine.enqueueMutation(
           HR_COLLECTION,
-          record.id,
+          cleanRecord.id,
           isNew ? 'SET' : 'UPDATE',
-          record,
-          { action: 'HR_EMPLOYEE_SAVE', category: record.tipoContrato, offline: true }
+          cleanRecord,
+          { action: 'HR_EMPLOYEE_SAVE', category: cleanRecord.tipoContrato, offline: true }
         );
         return { success: true };
       } catch (enqueueErr: any) {
-        return { success: false, error: err.message || 'Error al persistir empleado.' };
+        return { success: false, error: enqueueErr?.message || err?.message || 'Error al persistir empleado.' };
       }
     }
   }

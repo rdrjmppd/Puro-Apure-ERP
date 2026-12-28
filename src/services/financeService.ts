@@ -20,7 +20,11 @@ import {
 import { db } from '../firebase/config';
 import { offlineSyncEngine } from './offlineSyncEngine';
 import { BcvFeederService, BcvSyncResult } from './bcvFeederService';
-import { sanitizeFirestorePayload } from '../utils/sanitizeFirestorePayload';
+import {
+  sanitizeFirestorePayload,
+  isNonRetryableFirestoreError,
+  formatFirestoreWriteError,
+} from '../utils/sanitizeFirestorePayload';
 import {
   centsRound,
   round2,
@@ -122,7 +126,7 @@ export class FinanceService {
       source,
     };
 
-    await setDoc(rateDocRef, record);
+    await setDoc(rateDocRef, sanitizeFirestorePayload(record));
     this.cachedBcvRate = record.rateUSD_VES;
     this.lastRateFetchTime = now;
   }
@@ -160,7 +164,7 @@ export class FinanceService {
       source: 'BCV Snapshot Engine v3.0 (Criptográfico e Inmutable)',
     };
 
-    const record: PaymentRecord = {
+    const record = sanitizeFirestorePayload<PaymentRecord>({
       ...paymentData,
       id: paymentId,
       amountUSD: safeUSD,
@@ -169,7 +173,7 @@ export class FinanceService {
       createdAt: now,
       updatedBy: userId,
       snapshot,
-    };
+    });
 
     const docRef = doc(db, PAYMENTS_COLLECTION, paymentId);
 
@@ -251,6 +255,10 @@ export class FinanceService {
       singleBatch.set(docRef, record);
       await singleBatch.commit();
     } catch (e) {
+      if (isNonRetryableFirestoreError(e)) {
+        console.error('[FinanceService] Escritura de pago rechazada por Firestore:', e);
+        throw new Error(formatFirestoreWriteError(e, 'el pago'));
+      }
       console.warn('[FinanceService] Transacción atómica batch pausada por fallo de red, encolando offline:', e);
       await offlineSyncEngine.enqueueMutation(
         PAYMENTS_COLLECTION,
@@ -767,10 +775,10 @@ export class FinanceService {
             lastUpdatedTimestamp: Date.now(),
           });
 
-          transaction.set(invoiceRef, invoice);
+          transaction.set(invoiceRef, sanitizeFirestorePayload(invoice));
         });
       } else {
-        await setDoc(invoiceRef, invoice);
+        await setDoc(invoiceRef, sanitizeFirestorePayload(invoice));
       }
     } catch (err: any) {
       if (
@@ -780,13 +788,17 @@ export class FinanceService {
       ) {
         throw err;
       }
+      if (isNonRetryableFirestoreError(err)) {
+        console.error('[FinanceService] Escritura de factura rechazada por Firestore:', err);
+        throw new Error(formatFirestoreWriteError(err, 'la factura'));
+      }
 
       console.warn('[FinanceService] Transacción online de factura/lote falló, encolando en motor offline:', err);
       await offlineSyncEngine.enqueueMutation(
         INVOICES_COLLECTION,
         invoice.id,
         'SET',
-        invoice,
+        sanitizeFirestorePayload(invoice),
         { offline: true }
       );
       if (hasDeduction && batchDeduction) {
@@ -868,26 +880,32 @@ export class FinanceService {
       createdAt: reconciliation.createdAt || Date.now(),
     };
 
+    const cleanReconciliation = sanitizeFirestorePayload(enrichedReconciliation);
+
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       await offlineSyncEngine.enqueueMutation(
         RECONCILIATIONS_COLLECTION,
-        enrichedReconciliation.id,
+        cleanReconciliation.id,
         'SET',
-        enrichedReconciliation,
+        cleanReconciliation,
         { offline: true }
       );
       return;
     }
 
     try {
-      await setDoc(docRef, enrichedReconciliation);
+      await setDoc(docRef, cleanReconciliation);
     } catch (err) {
+      if (isNonRetryableFirestoreError(err)) {
+        console.error('[FinanceService] Conciliación rechazada por Firestore:', err);
+        throw new Error(formatFirestoreWriteError(err, 'la conciliación de pago'));
+      }
       console.warn('Reconciliation saved via offline queue fallback:', err);
       await offlineSyncEngine.enqueueMutation(
         RECONCILIATIONS_COLLECTION,
-        enrichedReconciliation.id,
+        cleanReconciliation.id,
         'SET',
-        enrichedReconciliation,
+        cleanReconciliation,
         { offline: true }
       );
     }

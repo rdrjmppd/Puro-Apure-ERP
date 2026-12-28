@@ -328,7 +328,7 @@ export const InventoryManagement: React.FC<InventoryManagementProps> = ({ onNavi
       totalValueUSD: Number((insumoQuantity * insumoUnitCost).toFixed(2)),
       lastUpdatedTimestamp: Date.now(),
       updatedBy: userProfile?.uid || 'user',
-      customFields: Object.keys(insumoCustomFields).length > 0 ? insumoCustomFields : undefined,
+      ...(Object.keys(insumoCustomFields).length > 0 ? { customFields: insumoCustomFields } : {}),
     };
 
     const res = await InventoryService.saveInventoryItem(
@@ -358,6 +358,11 @@ export const InventoryManagement: React.FC<InventoryManagementProps> = ({ onNavi
         onCancel: () => setIsConflictModalOpen(false),
       });
       setIsConflictModalOpen(true);
+      return;
+    }
+
+    if (!res.success) {
+      notify(res.error || 'No se pudo guardar el insumo en la base de datos.', 'error');
       return;
     }
 
@@ -539,8 +544,12 @@ export const InventoryManagement: React.FC<InventoryManagementProps> = ({ onNavi
       code: batchCode.trim().toUpperCase(),
       species: batchSpecies,
       tipoIngreso: batchTipoIngreso,
-      edadInicialDias: batchTipoIngreso === 'ADQUISICION_EXTERNA' ? Number(batchEdadInicialDias) : undefined,
-      pesoInicialKg: batchTipoIngreso === 'ADQUISICION_EXTERNA' ? Number(batchPesoInicialKg) : undefined,
+      ...(batchTipoIngreso === 'ADQUISICION_EXTERNA'
+        ? {
+            edadInicialDias: Number(batchEdadInicialDias),
+            pesoInicialKg: Number(batchPesoInicialKg),
+          }
+        : {}),
       // Variables Fenotípicas para ambas especies y cualquier origen
       sexoParvadaPiara: batchSexo,
       lineaGeneticaRaza: batchRazaLineaGenetica.trim() || (batchSpecies === 'AVICOLA' ? 'Cobb 500' : 'Landrace'),
@@ -553,9 +562,12 @@ export const InventoryManagement: React.FC<InventoryManagementProps> = ({ onNavi
       daysInCycle: Number(batchDaysInCycle),
       grossWeightKg: Number(batchGrossWeightKg),
       // Variables Dinámicas de Mercado y Merma
-      precioFacturableUsdPorKg: batchSpecies === 'AVICOLA' ? Number(batchPrecioFacturableUsdPorKg) : undefined,
-      precioFacturableNetoUsdPorKg: batchSpecies === 'PORCINO' ? Number(batchPrecioFacturableNetoUsdPorKg) : undefined,
-      precioSacoAlimentoUsd: batchSpecies === 'PORCINO' ? Number(batchPrecioSacoAlimentoUsd) : undefined,
+      ...(batchSpecies === 'AVICOLA'
+        ? { precioFacturableUsdPorKg: Number(batchPrecioFacturableUsdPorKg) }
+        : {
+            precioFacturableNetoUsdPorKg: Number(batchPrecioFacturableNetoUsdPorKg),
+            precioSacoAlimentoUsd: Number(batchPrecioSacoAlimentoUsd),
+          }),
       deduccionMermaKg: batchSpecies === 'PORCINO' ? Number(batchDeduccionMermaKg) : 0,
       shrinkageDeductionKg: batchSpecies === 'PORCINO' ? Number(batchDeduccionMermaKg) : 0,
       netWeightKg: batchSpecies === 'AVICOLA' ? Number(batchGrossWeightKg) : Math.max(0, Number(batchGrossWeightKg) - Number(batchDeduccionMermaKg)),
@@ -565,7 +577,7 @@ export const InventoryManagement: React.FC<InventoryManagementProps> = ({ onNavi
       billableAmountUSD: batchSpecies === 'AVICOLA' ? liveAvianCalc.billableAmountUSD : livePorcineCalc.billableAmountUSD,
       lastUpdatedTimestamp: Date.now(),
       updatedBy: userProfile?.uid || 'user',
-      customFields: Object.keys(batchCustomFields).length > 0 ? batchCustomFields : undefined,
+      ...(Object.keys(batchCustomFields).length > 0 ? { customFields: batchCustomFields } : {}),
     };
 
     const res = await InventoryService.saveBiologicalBatch(
@@ -576,15 +588,21 @@ export const InventoryManagement: React.FC<InventoryManagementProps> = ({ onNavi
     );
 
     if (!res.success) {
-      if (res.error) {
-        setBatchValidationError(res.error);
-      }
+      const errMsg = res.error || 'No se pudo guardar el lote biológico en la base de datos.';
+      setBatchValidationError(errMsg);
+      notify(errMsg, 'error');
       return;
     }
 
     setShowBatchForm(false);
     setSelectedBatchId(batchId);
-    notify(editingBatchId ? `Lote ${newBatch.code} (${batchSpecies}) actualizado exitosamente.` : `Lote ${newBatch.code} (${batchSpecies}) registrado exitosamente.`);
+    notify(
+      res.offlineQueued
+        ? `Sin conexión: lote ${newBatch.code} guardado en cola offline para sincronizar al reconectar.`
+        : editingBatchId
+        ? `Lote ${newBatch.code} (${batchSpecies}) actualizado exitosamente.`
+        : `Lote ${newBatch.code} (${batchSpecies}) registrado exitosamente.`
+    );
 
     // Trigger de Integración Financiera Básica
     if (!editingBatchId && newBatch.tipoIngreso === 'ADQUISICION_EXTERNA') {
@@ -610,6 +628,7 @@ export const InventoryManagement: React.FC<InventoryManagementProps> = ({ onNavi
       return;
     }
 
+    const trimmedProduct = controlProduct.trim();
     const control: FarmBiologicalControl = {
       id: `ctrl_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
       batchId: targetBatch.id,
@@ -619,18 +638,22 @@ export const InventoryManagement: React.FC<InventoryManagementProps> = ({ onNavi
       date: controlDate,
       metricValue: Number(controlMetricValue),
       metricUnit: controlMetricUnit,
-      productOrVaccineName: controlProduct.trim() || undefined,
+      ...(trimmedProduct ? { productOrVaccineName: trimmedProduct } : {}),
       responsibleWorker: controlWorker.trim() || userProfile?.displayName || 'Operador Granja',
       observations: controlObservations.trim(),
       timestamp: Date.now(),
     };
 
-    await InventoryService.addFarmControl(control);
-    notify(`Control biológico (${controlType}) asentado para lote ${targetBatch.code}`);
-    setShowControlForm(false);
-    setControlMetricValue(0);
-    setControlProduct('');
-    setControlObservations('');
+    try {
+      await InventoryService.addFarmControl(control);
+      notify(`Control biológico (${controlType}) asentado para lote ${targetBatch.code}`);
+      setShowControlForm(false);
+      setControlMetricValue(0);
+      setControlProduct('');
+      setControlObservations('');
+    } catch (err: any) {
+      notify(err?.message || 'No se pudo guardar el control biológico en la base de datos.', 'error');
+    }
   };
 
   const handleAddWeightFromChart = async (data: {
@@ -2931,8 +2954,13 @@ export const InventoryManagement: React.FC<InventoryManagementProps> = ({ onNavi
           setEditingHistoricalBatch(null);
         }}
         batchToEdit={editingHistoricalBatch}
-        onSaved={() => {
-          notify('Lote histórico persistido correctamente.', 'success');
+        onSaved={(meta) => {
+          notify(
+            meta?.offlineQueued
+              ? 'Sin conexión: lote histórico guardado en cola offline para sincronizar al reconectar.'
+              : 'Lote histórico persistido correctamente.',
+            'success'
+          );
         }}
         userId={userProfile?.uid || 'user'}
       />

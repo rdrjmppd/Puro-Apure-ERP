@@ -19,6 +19,11 @@ import { db, handleFirestoreError, OperationType } from '../firebase/config';
 import { offlineSyncEngine } from './offlineSyncEngine';
 import { sanitizeDynamicPayload } from './schemaService';
 import {
+  sanitizeFirestorePayload,
+  isNonRetryableFirestoreError,
+  formatFirestoreWriteError,
+} from '../utils/sanitizeFirestorePayload';
+import {
   InventoryItem,
   BiologicalBatch,
   FarmBiologicalControl,
@@ -379,7 +384,7 @@ export class InventoryService {
     clientLastKnownTimestamp: number,
     userId: string,
     forceOverwrite = false
-  ): Promise<{ success: boolean; conflictData?: InventoryItem }> {
+  ): Promise<{ success: boolean; conflictData?: InventoryItem; error?: string }> {
     const totalValueUSD = Number((item.quantity * item.unitCostUSD).toFixed(2));
     const now = Date.now();
     const docRef = doc(db, INVENTORY_COLLECTION, item.id);
@@ -400,15 +405,17 @@ export class InventoryService {
         }
       }
 
-      // 2. Persistencia atómica con saneamiento de campos dinámicos
+      // 2. Persistencia atómica con saneamiento estricto contra undefined/NaN
       const sanitizedCustomFields = item.customFields ? sanitizeDynamicPayload(item.customFields) : undefined;
-      const payload: InventoryItem = {
+      const payload = sanitizeFirestorePayload<InventoryItem>({
         ...item,
-        customFields: sanitizedCustomFields,
+        ...(sanitizedCustomFields && Object.keys(sanitizedCustomFields).length > 0
+          ? { customFields: sanitizedCustomFields }
+          : {}),
         totalValueUSD,
         lastUpdatedTimestamp: now,
         updatedBy: userId,
-      };
+      });
 
       // Si el navegador está offline, encolar directamente sin intentar red
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
@@ -427,14 +434,21 @@ export class InventoryService {
       // Escritura exitosa en Firestore: no duplicar encolado en cola offline (previene doble I/O)
       return { success: true };
     } catch (error) {
+      if (isNonRetryableFirestoreError(error)) {
+        console.error('[InventoryService] Escritura de insumo rechazada por Firestore:', error);
+        return {
+          success: false,
+          error: formatFirestoreWriteError(error, 'el insumo de inventario'),
+        };
+      }
       console.warn('Operación guardada en buffer offline local por fallo de red:', error);
-      // Guardado offline garantizado ante excepciones de red
-      const payload: InventoryItem = {
+      // Guardado offline garantizado únicamente ante excepciones de red
+      const payload = sanitizeFirestorePayload<InventoryItem>({
         ...item,
         totalValueUSD,
         lastUpdatedTimestamp: now,
         updatedBy: userId,
-      };
+      });
       await offlineSyncEngine.enqueueMutation(
         INVENTORY_COLLECTION,
         item.id,
@@ -455,7 +469,7 @@ export class InventoryService {
     clientLastKnownTimestamp: number,
     userId: string,
     forceOverwrite = false
-  ): Promise<{ success: boolean; conflictData?: BiologicalBatch; error?: string }> {
+  ): Promise<{ success: boolean; offlineQueued?: boolean; conflictData?: BiologicalBatch; error?: string }> {
     // 1. Ejecutar validaciones y cálculos específicos por especie
     if (batch.species === 'AVICOLA') {
       const calc = calculateAvianBatch({
@@ -549,6 +563,7 @@ export class InventoryService {
 
       batch.lastUpdatedTimestamp = now;
       batch.updatedBy = userId;
+      const cleanBatch = sanitizeFirestorePayload(batch);
 
       // Si el navegador está offline, encolar en buffer offline directamente
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
@@ -556,27 +571,35 @@ export class InventoryService {
           BATCHES_COLLECTION,
           batch.id,
           'SET',
-          batch,
+          cleanBatch,
           { offline: true, action: forceOverwrite ? 'OVERWRITE_CONFIRMED' : 'STANDARD_SAVE' }
         );
-        return { success: true };
+        return { success: true, offlineQueued: true };
       }
 
       // Modo Online: escritura directa exitosa
-      await setDoc(docRef, batch);
-      return { success: true };
+      await setDoc(docRef, cleanBatch);
+      return { success: true, offlineQueued: false };
     } catch (err) {
+      if (isNonRetryableFirestoreError(err)) {
+        console.error('[InventoryService] Escritura de lote biológico rechazada por Firestore:', err);
+        return {
+          success: false,
+          error: formatFirestoreWriteError(err, 'el lote biológico'),
+        };
+      }
       console.warn('Batch guardado en offline fallback por fallo de red:', err);
       batch.lastUpdatedTimestamp = now;
       batch.updatedBy = userId;
+      const cleanBatch = sanitizeFirestorePayload(batch);
       await offlineSyncEngine.enqueueMutation(
         BATCHES_COLLECTION,
         batch.id,
         'SET',
-        batch,
+        cleanBatch,
         { offline: true }
       );
-      return { success: true };
+      return { success: true, offlineQueued: true };
     }
   }
 
@@ -585,27 +608,32 @@ export class InventoryService {
    */
   static async addFarmControl(control: FarmBiologicalControl): Promise<void> {
     const docRef = doc(db, CONTROLS_COLLECTION, control.id);
+    const cleanControl = sanitizeFirestorePayload(control);
 
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       await offlineSyncEngine.enqueueMutation(
         CONTROLS_COLLECTION,
         control.id,
         'SET',
-        control,
+        cleanControl,
         { offline: true }
       );
       return;
     }
 
     try {
-      await setDoc(docRef, control);
+      await setDoc(docRef, cleanControl);
     } catch (err) {
+      if (isNonRetryableFirestoreError(err)) {
+        console.error('[InventoryService] Escritura de control biológico rechazada por Firestore:', err);
+        throw new Error(formatFirestoreWriteError(err, 'el control biológico'));
+      }
       console.warn('Control biológico encolado localmente por fallo de red:', err);
       await offlineSyncEngine.enqueueMutation(
         CONTROLS_COLLECTION,
         control.id,
         'SET',
-        control,
+        cleanControl,
         { offline: true }
       );
     }
@@ -808,7 +836,7 @@ export class InventoryService {
    */
   static async saveHistoricalBatch(
     record: HistoricalBatchRecord
-  ): Promise<{ success: boolean; error?: string }> {
+  ): Promise<{ success: boolean; offlineQueued?: boolean; error?: string }> {
     if (!record.codigoLoteHistorico || !record.codigoLoteHistorico.trim()) {
       return { success: false, error: 'El código de lote histórico es obligatorio.' };
     }
@@ -834,7 +862,7 @@ export class InventoryService {
       ? centsRound(record.montoTotalVentaUsd)
       : centsRound(pesoNeto * precioKg);
 
-    const normalizedRecord: HistoricalBatchRecord = {
+    const normalizedRecord = sanitizeFirestorePayload<HistoricalBatchRecord>({
       ...record,
       id,
       mermaTotalBeneficioKg: merma,
@@ -850,7 +878,7 @@ export class InventoryService {
       costoVeterinarioCertificacionesUsd: centsRound(record.costoVeterinarioCertificacionesUsd || 0),
       createdTimestamp: record.createdTimestamp || now,
       updatedTimestamp: now,
-    };
+    });
 
     const docRef = doc(db, HISTORICAL_BATCHES_COLLECTION, id);
 
@@ -863,19 +891,33 @@ export class InventoryService {
           normalizedRecord,
           { offline: true }
         );
-      } else {
-        await setDoc(docRef, normalizedRecord);
+
+        const currentCache = (await offlineSyncEngine.getCachedItem<HistoricalBatchRecord[]>(HISTORICAL_BATCHES_CACHE)) || [];
+        const updatedCache = currentCache.filter((b) => b.id !== id);
+        updatedCache.unshift(normalizedRecord);
+        await offlineSyncEngine.setCachedItem(HISTORICAL_BATCHES_CACHE, updatedCache);
+
+        return { success: true, offlineQueued: true };
       }
 
-      // Actualización reactiva de caché local
+      await setDoc(docRef, normalizedRecord);
+
+      // Actualización reactiva de caché local SOLO tras confirmar escritura en Firestore
       const currentCache = (await offlineSyncEngine.getCachedItem<HistoricalBatchRecord[]>(HISTORICAL_BATCHES_CACHE)) || [];
       const updatedCache = currentCache.filter((b) => b.id !== id);
       updatedCache.unshift(normalizedRecord);
       await offlineSyncEngine.setCachedItem(HISTORICAL_BATCHES_CACHE, updatedCache);
 
-      return { success: true };
+      return { success: true, offlineQueued: false };
     } catch (err: any) {
-      console.warn('[InventoryService] Error guardando lote histórico, encolando offline:', err);
+      if (isNonRetryableFirestoreError(err)) {
+        console.error('[InventoryService] Escritura de lote histórico rechazada por Firestore:', err);
+        return {
+          success: false,
+          error: formatFirestoreWriteError(err, 'el lote histórico'),
+        };
+      }
+      console.warn('[InventoryService] Error de red guardando lote histórico, encolando offline:', err);
       await offlineSyncEngine.enqueueMutation(
         HISTORICAL_BATCHES_COLLECTION,
         id,
@@ -883,7 +925,7 @@ export class InventoryService {
         normalizedRecord,
         { offline: true }
       );
-      return { success: true };
+      return { success: true, offlineQueued: true };
     }
   }
 

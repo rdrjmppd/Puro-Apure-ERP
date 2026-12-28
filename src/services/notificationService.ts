@@ -131,7 +131,10 @@ export class NotificationService {
   private async persistToCloud(alert: PushAlert): Promise<void> {
     try {
       const docRef = doc(db, 'notification_queue', alert.id);
-      await setDoc(docRef, alert);
+      const cleanAlert = Object.fromEntries(
+        Object.entries(alert).filter(([, value]) => value !== undefined)
+      );
+      await setDoc(docRef, cleanAlert);
     } catch (e) {
       console.warn('Alerta persistida en cola de Firestore fallback:', e);
     }

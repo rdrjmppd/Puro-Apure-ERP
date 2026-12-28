@@ -33,7 +33,11 @@ import {
 } from '../types/salesCollections';
 import { centsRound } from './financialAnalyticsService';
 import { offlineSyncEngine } from './offlineSyncEngine';
-import { sanitizeFirestorePayload } from '../utils/sanitizeFirestorePayload';
+import {
+  sanitizeFirestorePayload,
+  isNonRetryableFirestoreError,
+  formatFirestoreWriteError,
+} from '../utils/sanitizeFirestorePayload';
 
 export const BASIC_CLIENTS_COLLECTION = 'clientes_directorio_basico';
 export const SALES_COLLECTION = 'ventas_comerciales';
@@ -944,6 +948,10 @@ export class SalesCollectionsService {
       await setDoc(doc(db, SALES_COLLECTION, saleId), saleRecord);
       return saleRecord;
     } catch (err) {
+      if (isNonRetryableFirestoreError(err)) {
+        console.error('[SalesCollectionsService] Escritura de venta rechazada por Firestore:', err);
+        throw new Error(formatFirestoreWriteError(err, 'la venta comercial'));
+      }
       console.warn('[SalesCollectionsService] Venta encolada offline:', err);
       await enqueueOffline();
       return { ...saleRecord, pendingOfflineSync: true };
@@ -1065,6 +1073,10 @@ export class SalesCollectionsService {
       await batch.commit();
       return { updatedSale, cobroRecord: cleanCobro };
     } catch (err) {
+      if (isNonRetryableFirestoreError(err)) {
+        console.error('[SalesCollectionsService] Escritura de cobro rechazada por Firestore:', err);
+        throw new Error(formatFirestoreWriteError(err, 'el cobro comercial'));
+      }
       console.warn('[SalesCollectionsService] Cobro encolado offline:', err);
       await enqueueOffline();
       return {
@@ -1134,6 +1146,10 @@ export class SalesCollectionsService {
       await setDoc(doc(db, AGENDA_COLLECTION, id), record);
       return record;
     } catch (err) {
+      if (isNonRetryableFirestoreError(err)) {
+        console.error('[SalesCollectionsService] Escritura de agenda rechazada por Firestore:', err);
+        throw new Error(formatFirestoreWriteError(err, 'la actividad de agenda'));
+      }
       console.warn('[SalesCollectionsService] Actividad de agenda encolada offline:', err);
       await enqueueOffline();
       return { ...record, pendingOfflineSync: true };
@@ -1173,14 +1189,18 @@ export class SalesCollectionsService {
     }
 
     try {
-      await updateDoc(doc(db, AGENDA_COLLECTION, updated.id), {
+      await updateDoc(doc(db, AGENDA_COLLECTION, updated.id), sanitizeFirestorePayload({
         estado: updated.estado,
         resultado: updated.resultado || '',
         fechaPlanificada: updated.fechaPlanificada,
         updatedAt: nowIso,
-      });
+      }));
       return updated;
     } catch (err) {
+      if (isNonRetryableFirestoreError(err)) {
+        console.error('[SalesCollectionsService] Actualización de agenda rechazada por Firestore:', err);
+        throw new Error(formatFirestoreWriteError(err, 'la actividad de agenda'));
+      }
       console.warn('[SalesCollectionsService] Actualización de agenda encolada offline:', err);
       await enqueueOffline();
       return { ...updated, pendingOfflineSync: true };
