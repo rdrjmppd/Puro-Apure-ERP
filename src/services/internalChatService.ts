@@ -14,7 +14,6 @@ import {
   getDocs,
   limit,
   onSnapshot,
-  orderBy,
   query,
   setDoc,
   updateDoc,
@@ -22,7 +21,14 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
-import { auth, db, handleFirestoreError, OperationType, storage } from '../firebase/config';
+import {
+  auth,
+  db,
+  firebaseConfig,
+  handleFirestoreError,
+  OperationType,
+  storage,
+} from '../firebase/config';
 import type { UserProfile, UserRole } from '../context/AuthContext';
 import {
   CHAT_GROUP_CONVERSATION_ID,
@@ -419,42 +425,34 @@ export function subscribeConversationMessages(
   const messagesCol = collection(db, 'chat_messages');
   let q;
 
+  // Consultas de campo único compatibles 100% con firestore.rules (allow list) SIN requerir índices compuestos
+  // para evitar bloqueos FAILED_PRECONDITION en producción; el orden cronológico y tope FIFO de 500 se garantizan en cliente y rotación servidor.
   if (conversation.type === 'GRUPAL' || conversation.id === CHAT_GROUP_CONVERSATION_ID) {
-    q = query(
-      messagesCol,
-      where('conversationId', '==', CHAT_GROUP_CONVERSATION_ID),
-      where('conversationType', '==', 'GRUPAL'),
-      orderBy('createdAtMs', 'desc'),
-      limit(MAX_CHAT_MESSAGES_PER_CONVERSATION),
-    );
+    q = query(messagesCol, where('conversationType', '==', 'GRUPAL'));
   } else if (conversation.participantUids.includes(userUid)) {
-    q = query(
-      messagesCol,
-      where('conversationId', '==', conversation.id),
-      where('participantUids', 'array-contains', userUid),
-      orderBy('createdAtMs', 'desc'),
-      limit(MAX_CHAT_MESSAGES_PER_CONVERSATION),
-    );
+    q = query(messagesCol, where('participantUids', 'array-contains', userUid));
   } else if (userRole === 'SUPERADMIN') {
-    q = query(
-      messagesCol,
-      where('conversationId', '==', conversation.id),
-      orderBy('createdAtMs', 'desc'),
-      limit(MAX_CHAT_MESSAGES_PER_CONVERSATION),
-    );
+    q = query(messagesCol, where('conversationId', '==', conversation.id));
   } else {
     onUpdate([]);
     return () => {};
   }
 
+  const targetConversationId =
+    conversation.type === 'GRUPAL' || conversation.id === CHAT_GROUP_CONVERSATION_ID
+      ? CHAT_GROUP_CONVERSATION_ID
+      : conversation.id;
+
   return onSnapshot(
     q,
     (snap) => {
-      const raw = snap.docs.map((d) => ({
-        ...(d.data() as ChatMessage),
-        id: d.id,
-        deliveryStatus: 'SENT' as const,
-      }));
+      const raw = snap.docs
+        .map((d) => ({
+          ...(d.data() as ChatMessage),
+          id: d.id,
+          deliveryStatus: 'SENT' as const,
+        }))
+        .filter((m) => m.conversationId === targetConversationId);
       const chronological = computeFifoRotationPlan(raw, MAX_CHAT_MESSAGES_PER_CONVERSATION).kept;
       onUpdate(chronological);
     },
@@ -473,22 +471,21 @@ export function subscribeUserChatNotifications(
     return () => {};
   }
 
-  const q = query(
-    collection(db, 'chat_notifications'),
-    where('recipientUid', '==', userUid),
-    where('read', '==', false),
-    orderBy('createdAtMs', 'desc'),
-    limit(100),
-  );
+  // Consulta de campo único (sin índice compuesto requerido) compatible con allow list de chat_notifications
+  const q = query(collection(db, 'chat_notifications'), where('recipientUid', '==', userUid));
 
   return onSnapshot(
     q,
     (snap) => {
-      const list = snap.docs.map((d) => ({ ...(d.data() as ChatNotification), id: d.id }));
+      const list = snap.docs
+        .map((d) => ({ ...(d.data() as ChatNotification), id: d.id }))
+        .filter((n) => !n.read)
+        .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0))
+        .slice(0, 100);
       onUpdate(list);
     },
     () => {
-      // Silencioso si índices aún están construyéndose
+      // Silencioso en caso de desconexión transitoria
     },
   );
 }
@@ -715,24 +712,73 @@ export interface SendChatMessageOutcome {
   deduplicated?: boolean;
 }
 
+export function formatChatFirestoreError(
+  err: unknown,
+  operation: 'get' | 'create' | 'update' | 'list',
+  docPath: string,
+  databaseId: string = firebaseConfig.firestoreDatabaseId || '(default)',
+): Error {
+  const rawMessage = err instanceof Error ? err.message : String(err || 'Error de Firestore');
+  const code = (err as { code?: string } | null)?.code || '';
+  const isPermission =
+    code === 'permission-denied' || rawMessage.toLowerCase().includes('missing or insufficient permissions');
+
+  if (isPermission) {
+    const detailed = new Error(
+      `Permisos insuficientes en Firestore (${docPath} · ${operation} · base ${databaseId}): ${rawMessage}. Verifica que las reglas de Mensajería Interna (Sección 14) estén publicadas en la raíz de match /databases/{database}/documents en la base ${databaseId}.`,
+    );
+    (detailed as any).code = code || 'permission-denied';
+    (detailed as any).firestorePath = docPath;
+    (detailed as any).firestoreOperation = operation;
+    (detailed as any).firestoreDatabaseId = databaseId;
+    return detailed;
+  }
+
+  const wrapped = new Error(`${rawMessage} [${docPath} · ${operation}]`);
+  (wrapped as any).code = code;
+  (wrapped as any).firestorePath = docPath;
+  (wrapped as any).firestoreOperation = operation;
+  return wrapped;
+}
+
 async function deliverMessageOnline(
   item: ChatOfflineQueueItem,
   conversation: ChatConversation,
   senderProfile: UserProfile,
   fileToUpload: File | null,
   recentThreadMessages: readonly ChatMessage[] = [],
+  isRetry: boolean = false,
 ): Promise<{ messageId: string; deduplicated: boolean }> {
   if (!db) {
     throw new Error('Base de datos Firestore no inicializada.');
   }
 
+  const activeAuthUser = auth?.currentUser || null;
+  if (!activeAuthUser?.uid) {
+    throw new Error(
+      'Tu sesión de Firebase Auth no está activa todavía. Recarga la página o vuelve a iniciar sesión para enviar mensajes.',
+    );
+  }
+  if (activeAuthUser.uid !== item.senderUid) {
+    throw new Error(
+      'La sesión activa no coincide con el remitente del mensaje. Cierra e inicia sesión nuevamente.',
+    );
+  }
+
   const messageDocId = buildDeterministicMessageDocId(item.clientMessageId);
+  const msgPath = `chat_messages/${messageDocId}`;
   const msgRef = doc(db, 'chat_messages', messageDocId);
 
-  // Garantía estricta anti-duplicado: verificar si ya se escribió previamente
-  const existing = await getDoc(msgRef);
-  if (existing.exists()) {
-    return { messageId: messageDocId, deduplicated: true };
+  // Garantía estricta anti-duplicado en reintentos de cola offline sin penalizar envíos nuevos
+  if (isRetry) {
+    try {
+      const existing = await getDoc(msgRef);
+      if (existing.exists()) {
+        return { messageId: messageDocId, deduplicated: true };
+      }
+    } catch {
+      // Si el pre-chequeo falla, continuar hacia setDoc (que reportará el error exacto si aplica)
+    }
   }
 
   let uploadedAttachment: ChatAttachment | null = null;
@@ -755,8 +801,8 @@ async function deliverMessageOnline(
   }
 
   // Asegurar existencia de la conversación padre antes de escribir el mensaje
+  const convPath = `chat_conversations/${conversation.id}`;
   const convRef = doc(db, 'chat_conversations', conversation.id);
-  const convSnap = await getDoc(convRef);
   const previewText =
     item.text.trim()
       ? item.text.trim().slice(0, 140)
@@ -764,15 +810,43 @@ async function deliverMessageOnline(
       ? `Adjunto (${uploadedAttachment.category}): ${uploadedAttachment.name}`
       : 'Mensaje';
 
-  if (!convSnap.exists()) {
-    await setDoc(convRef, {
-      ...conversation,
+  let convExists = false;
+  try {
+    const convSnap = await getDoc(convRef);
+    convExists = convSnap.exists();
+  } catch (err) {
+    throw formatChatFirestoreError(err, 'get', convPath);
+  }
+
+  if (!convExists) {
+    const convCreatePayload: ChatConversation = {
+      id: conversation.id,
+      type: conversation.type,
+      title: conversation.title || (conversation.type === 'GRUPAL' ? 'Chat Grupal General' : 'Conversación Privada'),
+      participantUids: Array.isArray(conversation.participantUids) ? conversation.participantUids : [],
+      participants: conversation.participants || {},
+      createdAtMs: conversation.createdAtMs > 0 ? conversation.createdAtMs : item.createdAtMs,
       updatedAtMs: Math.max(conversation.updatedAtMs || 0, item.createdAtMs),
       lastMessageAtMs: item.createdAtMs,
       lastMessagePreview: previewText,
       lastMessageSenderUid: item.senderUid,
       lastMessageSenderName: item.senderName,
-    });
+    };
+
+    try {
+      await setDoc(convRef, convCreatePayload);
+    } catch (err) {
+      // Si otro usuario creó la conversación en paralelo justo antes, continuar si ya existe
+      let createdByPeer = false;
+      try {
+        createdByPeer = (await getDoc(convRef)).exists();
+      } catch {
+        createdByPeer = false;
+      }
+      if (!createdByPeer) {
+        throw formatChatFirestoreError(err, 'create', convPath);
+      }
+    }
   }
 
   const messagePayload: ChatMessage = {
@@ -797,7 +871,21 @@ async function deliverMessageOnline(
     replyToMessageId: null,
   };
 
-  await setDoc(msgRef, messagePayload);
+  try {
+    await setDoc(msgRef, messagePayload);
+  } catch (err) {
+    // Como chat_messages es inmutable (allow update: if false), un reintento sobre un ID ya creado
+    // puede responder permission-denied: comprobar si el documento ya existe para deduplicar.
+    try {
+      const checkExisting = await getDoc(msgRef);
+      if (checkExisting.exists()) {
+        return { messageId: messageDocId, deduplicated: true };
+      }
+    } catch {
+      // Ignorar y propagar el error exacto de escritura
+    }
+    throw formatChatFirestoreError(err, 'create', msgPath);
+  }
 
   // Actualizar resumen de conversación
   await updateDoc(convRef, {
@@ -1099,7 +1187,7 @@ export async function flushChatOfflineQueue(
           } as ChatConversation);
 
         const blobFile = item.hasLocalAttachment ? await loadPendingBlob(item.clientMessageId) : null;
-        const delivery = await deliverMessageOnline(item, conv, senderProfile, blobFile, []);
+        const delivery = await deliverMessageOnline(item, conv, senderProfile, blobFile, [], true);
         if (item.hasLocalAttachment) {
           await deletePendingBlob(item.clientMessageId);
         }

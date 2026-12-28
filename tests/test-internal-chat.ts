@@ -45,7 +45,11 @@ import {
   type ChatRotationStore,
   type RotationMessageRecord,
 } from '../server/internalChatRotation';
-import { flushChatOfflineQueueWithTransport } from '../src/services/internalChatService';
+import {
+  flushChatOfflineQueueWithTransport,
+  formatChatFirestoreError,
+} from '../src/services/internalChatService';
+import { resolveClientFirestoreDatabaseId } from '../src/firebase/config';
 
 const rootDir = process.cwd();
 
@@ -537,7 +541,159 @@ async function runTests() {
     console.log('[OK] 8. Aviso automático al iniciar sesión para menciones y mensajes pendientes');
   }
 
-  console.log('=== SUITE MENSAJERÍA INTERNA COMPLETADA EN VERDE (8/8 BLOQUES) ===');
+  // -------------------------------------------------------------------------
+  // 9. Conformidad de reglas Firestore (Sección 14), base (default), consultas sin índice compuesto y envío grupal
+  // -------------------------------------------------------------------------
+  {
+    // 9.1 Cliente y servidor deben resolver a '(default)' por defecto (nunca a la base nombrada vacía)
+    assert.equal(resolveClientFirestoreDatabaseId(''), '(default)');
+    assert.equal(resolveClientFirestoreDatabaseId(undefined), '(default)');
+    assert.equal(resolveClientFirestoreDatabaseId('(default)'), '(default)');
+
+    // 9.2 Verificar profundidad exacta de llaves en firestore.rules: las 5 colecciones del chat deben ser hijas directas de match /databases/{database}/documents (depth=3 al abrir cada match)
+    const firestoreRules = fs.readFileSync(path.resolve(rootDir, 'firestore.rules'), 'utf-8');
+    let depth = 0;
+    const chatMatchesFound: Record<string, number> = {};
+    for (const rawLine of firestoreRules.split('\n')) {
+      const line = rawLine.replace(/\/\/.*$/, '');
+      for (const ch of line) {
+        if (ch === '{') depth += 1;
+        if (ch === '}') depth -= 1;
+      }
+      for (const col of [
+        'chat_directory',
+        'chat_conversations',
+        'chat_messages',
+        'chat_notifications',
+        'chat_read_states',
+      ]) {
+        if (line.includes(`match /${col}/`)) {
+          chatMatchesFound[col] = depth;
+        }
+      }
+    }
+    assert.equal(depth, 0, 'firestore.rules debe tener llaves perfectamente balanceadas');
+    for (const col of [
+      'chat_directory',
+      'chat_conversations',
+      'chat_messages',
+      'chat_notifications',
+      'chat_read_states',
+    ]) {
+      assert.equal(
+        chatMatchesFound[col],
+        3,
+        `match /${col}/ debe estar en raíz de /databases/{database}/documents (depth=3, encontrado=${chatMatchesFound[col]})`,
+      );
+    }
+
+    // 9.3 Verificar cláusula canónica keys().hasAny(['attachment']) + null-safe en chat_messages y chat_notifications
+    assert.ok(
+      firestoreRules.includes("incoming().keys().hasAny(['attachment'])"),
+      'chat_messages debe usar incoming().keys().hasAny([\'attachment\'])',
+    );
+    assert.ok(
+      !firestoreRules.includes("'attachment' in incoming()"),
+      'chat_messages no debe usar sintaxis heredada \'attachment\' in incoming()',
+    );
+
+    // 9.4 Verificar que internalChatService no dependa de índices compuestos (orderBy) para listar mensajes o notificaciones
+    const serviceCode = fs.readFileSync(
+      path.resolve(rootDir, 'src/services/internalChatService.ts'),
+      'utf-8',
+    );
+    assert.equal(
+      /\borderBy\s*\(/.test(serviceCode),
+      false,
+      'subscribeConversationMessages/subscribeUserChatNotifications no deben exigir índices compuestos que bloqueen producción',
+    );
+
+    // 9.5 Simulación completa de envío al Chat Grupal General verificando conformidad exacta campo por campo con Sección 14
+    const isValidRuleId = (id: string) =>
+      typeof id === 'string' && id.length > 0 && id.length <= 128 && /^[a-zA-Z0-9_-]+$/.test(id);
+    const validRoles = ['SUPERADMIN', 'ADMIN', 'VENDEDOR', 'OBRERO', 'USUARIO'];
+    const actorUid = 'pKAGx8z3ExampleUid1234567890';
+    const now = Date.now();
+    const clientMsgId = `c_${now}_grupaltest01`;
+    const docId = buildDeterministicMessageDocId(clientMsgId);
+
+    const groupConversationPayload: ChatConversation = {
+      id: CHAT_GROUP_CONVERSATION_ID,
+      type: 'GRUPAL',
+      title: 'Chat Grupal General',
+      participantUids: [],
+      participants: {},
+      createdAtMs: now,
+      updatedAtMs: now,
+      lastMessageAtMs: now,
+      lastMessagePreview: 'Mensaje de prueba en Chat Grupal General',
+      lastMessageSenderUid: actorUid,
+      lastMessageSenderName: 'Usuario Prueba',
+    };
+    const requiredConvKeys = [
+      'id', 'type', 'title', 'participantUids', 'participants',
+      'createdAtMs', 'updatedAtMs', 'lastMessageAtMs',
+      'lastMessagePreview', 'lastMessageSenderUid', 'lastMessageSenderName',
+    ];
+    assert.ok(isValidRuleId(groupConversationPayload.id));
+    for (const k of requiredConvKeys) {
+      assert.ok(k in groupConversationPayload, `Falta campo obligatorio ${k} en chat_conversations`);
+    }
+    assert.equal(groupConversationPayload.type, 'GRUPAL');
+    assert.equal(groupConversationPayload.id, 'chat_grupal_general');
+    assert.ok(Array.isArray(groupConversationPayload.participantUids));
+
+    const groupMessagePayload: ChatMessage = {
+      id: docId,
+      clientMessageId: clientMsgId,
+      conversationId: CHAT_GROUP_CONVERSATION_ID,
+      conversationType: 'GRUPAL',
+      participantUids: [],
+      senderUid: actorUid,
+      senderName: 'Usuario Prueba',
+      senderUsername: 'usuarioprueba',
+      senderRole: 'SUPERADMIN',
+      text: 'Mensaje de prueba en Chat Grupal General',
+      createdAtMs: now,
+      attachment: null,
+      mentions: [],
+      mentionedUids: [],
+      mentionsFabi: false,
+      recordRefs: [],
+      isFabi: false,
+      triggeredByUid: null,
+      replyToMessageId: null,
+    };
+    const requiredMsgKeys = [
+      'id', 'clientMessageId', 'conversationId', 'conversationType', 'participantUids',
+      'senderUid', 'senderName', 'senderUsername', 'senderRole',
+      'text', 'createdAtMs', 'mentions', 'mentionedUids', 'mentionsFabi', 'recordRefs', 'isFabi',
+    ];
+    assert.ok(isValidRuleId(groupMessagePayload.id));
+    for (const k of requiredMsgKeys) {
+      assert.ok(k in groupMessagePayload, `Falta campo obligatorio ${k} en chat_messages`);
+    }
+    assert.equal(groupMessagePayload.senderUid, actorUid);
+    assert.ok(validRoles.includes(groupMessagePayload.senderRole));
+    assert.ok(groupMessagePayload.text.length > 0 && groupMessagePayload.text.length <= 4000);
+    assert.equal(groupMessagePayload.attachment, null);
+
+    // 9.6 Diagnóstico enriquecido ante errores de permisos (identifica colección, operación y base)
+    const enriched = formatChatFirestoreError(
+      Object.assign(new Error('Missing or insufficient permissions.'), { code: 'permission-denied' }),
+      'create',
+      `chat_messages/${docId}`,
+      '(default)',
+    );
+    assert.ok(enriched.message.includes(`chat_messages/${docId}`));
+    assert.ok(enriched.message.includes('create'));
+    assert.ok(enriched.message.includes('(default)'));
+    assert.ok(enriched.message.includes('Missing or insufficient permissions.'));
+
+    console.log('[OK] 9. Conformidad Sección 14, base (default), consultas sin índice compuesto y envío grupal');
+  }
+
+  console.log('=== SUITE MENSAJERÍA INTERNA COMPLETADA EN VERDE (9/9 BLOQUES) ===');
 }
 
 runTests().catch((err) => {

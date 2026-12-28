@@ -73,6 +73,28 @@ export function isRestrictiveStorageEnvironment(): boolean {
   return false;
 }
 
+/**
+ * Resuelve el ID de base de datos Firestore en el cliente con la misma precedencia
+ * que el backend (server/firebaseAdmin.ts - Opción A):
+ * 1) NEXT_PUBLIC_FIREBASE_FIRESTORE_DATABASE_ID si está definido explícitamente.
+ * 2) '(default)' como base unificada de producción (evita split-brain con la base
+ *    nombrada vacía registrada en firebase-applet-config.json).
+ */
+export function resolveClientFirestoreDatabaseId(
+  envOverride?: string | null
+): string {
+  const explicit =
+    (typeof envOverride === 'string' ? envOverride : '') ||
+    (typeof process !== 'undefined' && process.env
+      ? process.env.NEXT_PUBLIC_FIREBASE_FIRESTORE_DATABASE_ID || ''
+      : '') ||
+    (typeof import.meta !== 'undefined' && (import.meta as Record<string, any>).env
+      ? (import.meta as Record<string, any>).env.NEXT_PUBLIC_FIREBASE_FIRESTORE_DATABASE_ID || ''
+      : '');
+  const trimmed = String(explicit || '').trim();
+  return trimmed || '(default)';
+}
+
 // 1. Refactorización del Objeto de Configuración con prefijo estricto NEXT_PUBLIC_ y fallback seguro
 export const firebaseConfig = {
   apiKey:
@@ -125,13 +147,7 @@ export const firebaseConfig = {
       : '') ||
     firebaseAppletConfig?.appId ||
     '',
-  firestoreDatabaseId:
-    (typeof process !== 'undefined' && process.env ? process.env.NEXT_PUBLIC_FIREBASE_FIRESTORE_DATABASE_ID : '') ||
-    (typeof import.meta !== 'undefined' && (import.meta as Record<string, any>).env
-      ? (import.meta as Record<string, any>).env.NEXT_PUBLIC_FIREBASE_FIRESTORE_DATABASE_ID
-      : '') ||
-    firebaseAppletConfig?.firestoreDatabaseId ||
-    '(default)',
+  firestoreDatabaseId: resolveClientFirestoreDatabaseId(),
 };
 
 // 2. Validación de Inicialización Segura

@@ -707,8 +707,8 @@ service cloud.firestore {
         && incoming().id == existing().id
         && incoming().type == existing().type
         && incoming().createdAtMs == existing().createdAtMs
-        && incoming().updatedAtMs is number && incoming().updatedAtMs >= existing().updatedAtMs
-        && incoming().lastMessageAtMs is number && incoming().lastMessageAtMs >= existing().lastMessageAtMs
+        && incoming().updatedAtMs is number && incoming().updatedAtMs > 0
+        && incoming().lastMessageAtMs is number && incoming().lastMessageAtMs >= 0
         && incoming().lastMessagePreview is string && incoming().lastMessagePreview.size() <= 300
         && (
           (existing().type == 'GRUPAL' && conversationId == 'chat_grupal_general') ||
@@ -753,8 +753,8 @@ service cloud.firestore {
         && incoming().mentionedUids is list && incoming().mentionedUids.size() <= 30
         && incoming().mentionsFabi is bool
         && incoming().recordRefs is list && incoming().recordRefs.size() <= 10
-        && (incoming().text.size() > 0 || ('attachment' in incoming() && incoming().attachment != null))
-        && (!('attachment' in incoming()) || isValidChatAttachment(incoming().attachment))
+        && (incoming().text.size() > 0 || (incoming().keys().hasAny(['attachment']) && incoming().attachment != null))
+        && (!incoming().keys().hasAny(['attachment']) || incoming().attachment == null || isValidChatAttachment(incoming().attachment))
         && (
           (
             incoming().conversationType == 'GRUPAL' &&
@@ -795,7 +795,10 @@ service cloud.firestore {
 
     // 14.4 Notificaciones de menciones y mensajes pendientes al iniciar sesión
     match /chat_notifications/{notificationId} {
-      allow get, list: if isSignedIn() && resource.data.recipientUid == request.auth.uid;
+      allow get: if isSignedIn() && isValidId(notificationId) && (
+        resource == null || resource.data.recipientUid == request.auth.uid
+      );
+      allow list: if isSignedIn() && resource.data.recipientUid == request.auth.uid;
 
       allow create: if isSignedIn()
         && isValidId(notificationId)

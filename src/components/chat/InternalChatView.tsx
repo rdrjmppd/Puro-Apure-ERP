@@ -110,6 +110,7 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
   const [selectedFileCategory, setSelectedFileCategory] = useState<ChatAttachmentCategory | null>(null);
   const [composerError, setComposerError] = useState<string | null>(null);
   const [composerNotice, setComposerNotice] = useState<string | null>(null);
+  const [listenerError, setListenerError] = useState<string | null>(null);
   const [isSending, setIsSending] = useState(false);
   const [isSyncingOffline, setIsSyncingOffline] = useState(false);
 
@@ -251,12 +252,21 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
   // Suscripción en tiempo real a los mensajes de la conversación activa (tope 500)
   useEffect(() => {
     if (!userUid || !activeConversation?.id) return;
+    setListenerError(null);
     const unsub = subscribeConversationMessages(
       activeConversation,
       userUid,
       role,
-      setLiveMessages,
-      () => {},
+      (msgs) => {
+        setListenerError(null);
+        setLiveMessages(msgs);
+      },
+      (err: any) => {
+        const msg = err?.message || 'Error al sincronizar mensajes en tiempo real.';
+        setListenerError(
+          `No se pudo leer el historial en tiempo real (${activeConversation.id}): ${msg}`,
+        );
+      },
     );
     return () => unsub();
   }, [activeConversation, userUid, role]);
@@ -770,6 +780,30 @@ export const InternalChatView: React.FC<InternalChatViewProps> = ({
             <span>
               Vista de auditoría exclusiva de <strong>SUPERADMIN</strong> (solo lectura). Solo los participantes de este chat privado pueden escribir en él.
             </span>
+          </div>
+        )}
+
+        {/* Alerta visible si el listener de Firestore reporta error de permisos o lectura */}
+        {listenerError && (
+          <div
+            role="alert"
+            className={`px-4 py-2.5 border-b text-xs flex items-start justify-between gap-2 ${
+              isDark
+                ? 'bg-red-950/50 border-red-800/60 text-red-200'
+                : 'bg-red-50 border-red-200 text-red-800'
+            }`}
+          >
+            <div className="flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 text-red-500 shrink-0 mt-0.5" />
+              <span>{listenerError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setListenerError(null)}
+              className="opacity-70 hover:opacity-100 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
           </div>
         )}
 
