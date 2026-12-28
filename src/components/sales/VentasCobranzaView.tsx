@@ -337,8 +337,29 @@ export const VentasCobranzaView: React.FC<VentasCobranzaViewProps> = ({
   const [payObs, setPayObs] = useState<string>('');
   const [payFile, setPayFile] = useState<File | null>(null);
   const [isSavingPayment, setIsSavingPayment] = useState(false);
+  const [paymentModalError, setPaymentModalError] = useState<string | null>(null);
+
+  const closePaymentModal = () => {
+    setPaymentModalSale(null);
+    setPaymentModalError(null);
+    setPayFile(null);
+    setIsSavingPayment(false);
+  };
+
+  useEffect(() => {
+    if (!paymentModalSale) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !isSavingPayment) {
+        closePaymentModal();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [paymentModalSale, isSavingPayment]);
 
   const openPaymentModal = (sale: VentaComercial, preferredCuotaNumero?: number) => {
+    setPaymentModalError(null);
+    setIsSavingPayment(false);
     setPaymentModalSale(sale);
     const nextPending =
       typeof preferredCuotaNumero === 'number'
@@ -347,7 +368,7 @@ export const VentasCobranzaView: React.FC<VentasCobranzaViewProps> = ({
     setPayCuotaNum(nextPending ? String(nextPending.numero) : '');
     const suggestedAmt = nextPending
       ? centsRound(nextPending.montoPlanificadoUSD - nextPending.montoCobradoUSD)
-      : sale.saldoPendienteUSD;
+      : centsRound(sale.saldoPendienteUSD);
     setPayMontoUSD(suggestedAmt > 0 ? String(suggestedAmt) : '');
     setPayFecha(getTodayLocalYmd());
     setPayHora(getCurrentLocalHm());
@@ -360,12 +381,29 @@ export const VentasCobranzaView: React.FC<VentasCobranzaViewProps> = ({
   const handleSubmitPayment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!paymentModalSale) return;
+    setPaymentModalError(null);
+
+    const parsedAmount = centsRound(Number(payMontoUSD));
+    const maxPending = centsRound(paymentModalSale.saldoPendienteUSD);
+    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+      const msg = 'Indique un monto cobrado válido mayor a $0.00.';
+      setPaymentModalError(msg);
+      notify(msg, 'error');
+      return;
+    }
+    if (parsedAmount - maxPending > 0.01) {
+      const msg = `El monto (${fmtUSD(parsedAmount)}) excede el saldo pendiente (${fmtUSD(maxPending)}).`;
+      setPaymentModalError(msg);
+      notify(msg, 'error');
+      return;
+    }
+
     setIsSavingPayment(true);
     try {
       const { updatedSale, cobroRecord } = await SalesCollectionsService.registerPayment(
         paymentModalSale,
         {
-          montoCobradoUSD: Number(payMontoUSD),
+          montoCobradoUSD: parsedAmount,
           fechaCobro: payFecha,
           horaCobro: payHora,
           metodoPago: payMetodo,
@@ -391,9 +429,11 @@ export const VentasCobranzaView: React.FC<VentasCobranzaViewProps> = ({
                 : 'Al día'
             }).`
       );
-      setPaymentModalSale(null);
+      closePaymentModal();
     } catch (err: any) {
-      notify(err?.message || 'No se pudo registrar el cobro.', 'error');
+      const msg = err?.message || 'No se pudo registrar el cobro.';
+      setPaymentModalError(msg);
+      notify(msg, 'error');
     } finally {
       setIsSavingPayment(false);
     }
@@ -550,7 +590,7 @@ export const VentasCobranzaView: React.FC<VentasCobranzaViewProps> = ({
     <div className="space-y-6">
       {/* Toast */}
       {toast && (
-        <div className="fixed top-5 right-5 z-50">
+        <div className="fixed top-5 right-5 z-[60]">
           <div
             className={`px-4 py-3 rounded-xl shadow-xl flex items-center gap-2 text-xs font-semibold border ${
               toast.type === 'success'
@@ -1474,12 +1514,24 @@ export const VentasCobranzaView: React.FC<VentasCobranzaViewProps> = ({
 
       {/* Modal de Registro de Cobro */}
       {paymentModalSale && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-xs">
-          <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-lg w-full shadow-2xl overflow-hidden">
-            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-800 bg-slate-950/60">
-              <div>
-                <h3 className="text-sm font-bold text-white">Registrar Cobro</h3>
-                <p className="text-xs text-slate-400">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="payment-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !isSavingPayment) {
+              closePaymentModal();
+            }
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/80 backdrop-blur-xs"
+        >
+          <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-lg w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
+            <div className="shrink-0 flex items-center justify-between gap-3 px-5 py-4 border-b border-slate-800 bg-slate-950/60">
+              <div className="min-w-0">
+                <h3 id="payment-modal-title" className="text-sm font-bold text-white">
+                  Registrar Cobro
+                </h3>
+                <p className="text-xs text-slate-400 truncate">
                   {paymentModalSale.clienteNombre} · Saldo pendiente:{' '}
                   <span className="font-mono text-amber-400 font-semibold">
                     {fmtUSD(paymentModalSale.saldoPendienteUSD)}
@@ -1488,148 +1540,182 @@ export const VentasCobranzaView: React.FC<VentasCobranzaViewProps> = ({
               </div>
               <button
                 type="button"
-                onClick={() => setPaymentModalSale(null)}
-                className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                onClick={closePaymentModal}
+                aria-label="Cerrar modal de cobro"
+                className="shrink-0 p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer min-h-[40px] min-w-[40px] flex items-center justify-center"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <form onSubmit={handleSubmitPayment} className="p-5 space-y-3.5 text-xs">
-              <div>
-                <label className="text-slate-300 font-semibold">Cuota / Pago del Plan</label>
-                <select
-                  value={payCuotaNum}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    setPayCuotaNum(val);
-                    const found = paymentModalSale.planPagos.find((c) => String(c.numero) === val);
-                    if (found) {
-                      setPayMontoUSD(
-                        String(centsRound(Math.max(0, found.montoPlanificadoUSD - found.montoCobradoUSD)))
-                      );
-                    }
-                  }}
-                  className="w-full mt-1 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white outline-none min-h-[44px]"
-                >
-                  {paymentModalSale.planPagos
-                    .filter((c) => centsRound(c.montoPlanificadoUSD - c.montoCobradoUSD) > 0)
-                    .map((c) => (
-                      <option key={c.numero} value={String(c.numero)}>
-                        {c.concepto} ({c.fechaPlanificada}) — Pendiente:{' '}
-                        {fmtUSD(centsRound(c.montoPlanificadoUSD - c.montoCobradoUSD))}
-                      </option>
-                    ))}
-                </select>
-              </div>
+            <form onSubmit={handleSubmitPayment} className="flex flex-col flex-1 min-h-0">
+              <div className="p-5 space-y-3.5 text-xs overflow-y-auto flex-1">
+                {paymentModalError && (
+                  <div
+                    role="alert"
+                    className="p-3 rounded-xl bg-red-950/80 border border-red-500/60 text-red-200 flex items-start gap-2"
+                  >
+                    <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                    <span className="leading-relaxed">{paymentModalError}</span>
+                  </div>
+                )}
 
-              <div className="grid grid-cols-2 gap-2.5">
                 <div>
-                  <label className="text-slate-300 font-semibold">Monto Cobrado USD *</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0.01"
-                    max={paymentModalSale.saldoPendienteUSD}
-                    required
-                    value={payMontoUSD}
-                    onChange={(e) => setPayMontoUSD(e.target.value)}
-                    className="w-full mt-1 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono outline-none min-h-[44px]"
-                  />
-                </div>
-                <div>
-                  <label className="text-slate-300 font-semibold">Medio de Cobro *</label>
+                  <label className="text-slate-300 font-semibold">Cuota / Pago del Plan</label>
                   <select
-                    required
-                    value={payMetodo}
-                    onChange={(e) => setPayMetodo(e.target.value as MetodoCobroComercial)}
+                    value={payCuotaNum}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setPayCuotaNum(val);
+                      const found = paymentModalSale.planPagos.find((c) => String(c.numero) === val);
+                      if (found) {
+                        setPayMontoUSD(
+                          String(centsRound(Math.max(0, found.montoPlanificadoUSD - found.montoCobradoUSD)))
+                        );
+                      }
+                    }}
                     className="w-full mt-1 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white outline-none min-h-[44px]"
                   >
-                    {METODOS_COBRO_COMERCIAL.map((m) => (
-                      <option key={m.value} value={m.value}>
-                        {m.label}
+                    {paymentModalSale.planPagos.filter(
+                      (c) => centsRound(c.montoPlanificadoUSD - c.montoCobradoUSD) > 0
+                    ).length === 0 ? (
+                      <option value="">
+                        Saldo pendiente general ({fmtUSD(paymentModalSale.saldoPendienteUSD)})
                       </option>
-                    ))}
+                    ) : (
+                      paymentModalSale.planPagos
+                        .filter((c) => centsRound(c.montoPlanificadoUSD - c.montoCobradoUSD) > 0)
+                        .map((c) => (
+                          <option key={c.numero} value={String(c.numero)}>
+                            {c.concepto} ({c.fechaPlanificada}) — Pendiente:{' '}
+                            {fmtUSD(centsRound(c.montoPlanificadoUSD - c.montoCobradoUSD))}
+                          </option>
+                        ))
+                    )}
                   </select>
                 </div>
-              </div>
 
-              <div className="grid grid-cols-2 gap-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="text-slate-300 font-semibold">Monto Cobrado USD *</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0.01"
+                      max={centsRound(paymentModalSale.saldoPendienteUSD)}
+                      required
+                      value={payMontoUSD}
+                      onChange={(e) => setPayMontoUSD(e.target.value)}
+                      className="w-full mt-1 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono outline-none min-h-[44px]"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-slate-300 font-semibold">Medio de Cobro *</label>
+                    <select
+                      required
+                      value={payMetodo}
+                      onChange={(e) => setPayMetodo(e.target.value as MetodoCobroComercial)}
+                      className="w-full mt-1 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white outline-none min-h-[44px]"
+                    >
+                      {METODOS_COBRO_COMERCIAL.map((m) => (
+                        <option key={m.value} value={m.value}>
+                          {m.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="text-slate-300 font-semibold">Fecha de Cobro *</label>
+                    <input
+                      type="date"
+                      required
+                      value={payFecha}
+                      onChange={(e) => setPayFecha(e.target.value)}
+                      className="w-full mt-1 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono outline-none min-h-[44px]"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-slate-300 font-semibold">Hora de Cobro *</label>
+                    <input
+                      type="time"
+                      required
+                      value={payHora}
+                      onChange={(e) => setPayHora(e.target.value)}
+                      className="w-full mt-1 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono outline-none min-h-[44px]"
+                    />
+                  </div>
+                </div>
+
                 <div>
-                  <label className="text-slate-300 font-semibold">Fecha de Cobro *</label>
+                  <label className="text-slate-300 font-semibold">Número de Referencia (opcional)</label>
                   <input
-                    type="date"
-                    required
-                    value={payFecha}
-                    onChange={(e) => setPayFecha(e.target.value)}
+                    type="text"
+                    value={payReferencia}
+                    onChange={(e) => setPayReferencia(e.target.value)}
+                    placeholder="Ej. 00048291 o últimos 6 dígitos"
                     className="w-full mt-1 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono outline-none min-h-[44px]"
                   />
                 </div>
+
                 <div>
-                  <label className="text-slate-300 font-semibold">Hora de Cobro *</label>
+                  <label className="text-slate-300 font-semibold flex items-center gap-1.5">
+                    <Upload className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>Comprobante Imagen o PDF (opcional, máx. 5 MB)</span>
+                  </label>
                   <input
-                    type="time"
-                    required
-                    value={payHora}
-                    onChange={(e) => setPayHora(e.target.value)}
-                    className="w-full mt-1 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono outline-none min-h-[44px]"
+                    type="file"
+                    accept="image/*,application/pdf"
+                    disabled={!isOnline}
+                    onChange={(e) => setPayFile(e.target.files?.[0] || null)}
+                    className="w-full mt-1 text-slate-300 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:bg-slate-800 file:text-slate-200 hover:file:bg-slate-700 cursor-pointer disabled:opacity-50"
+                  />
+                  {payFile && (
+                    <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-slate-300 bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5">
+                      <span className="truncate">{payFile.name}</span>
+                      <button
+                        type="button"
+                        onClick={() => setPayFile(null)}
+                        className="text-amber-400 hover:text-amber-300 font-semibold shrink-0 cursor-pointer"
+                      >
+                        Quitar archivo
+                      </button>
+                    </div>
+                  )}
+                  {!isOnline && (
+                    <p className="text-[10px] text-amber-400 mt-1">
+                      Sin conexión: registre el cobro con su referencia ahora; los archivos adjuntos requieren red.
+                    </p>
+                  )}
+                </div>
+
+                <div>
+                  <label className="text-slate-300 font-semibold">Observaciones (opcional)</label>
+                  <input
+                    type="text"
+                    value={payObs}
+                    onChange={(e) => setPayObs(e.target.value)}
+                    placeholder="Detalle breve del cobro"
+                    className="w-full mt-1 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white outline-none min-h-[44px]"
                   />
                 </div>
               </div>
 
-              <div>
-                <label className="text-slate-300 font-semibold">Número de Referencia (opcional)</label>
-                <input
-                  type="text"
-                  value={payReferencia}
-                  onChange={(e) => setPayReferencia(e.target.value)}
-                  placeholder="Ej. 00048291 o últimos 6 dígitos"
-                  className="w-full mt-1 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono outline-none min-h-[44px]"
-                />
-              </div>
-
-              <div>
-                <label className="text-slate-300 font-semibold flex items-center gap-1.5">
-                  <Upload className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>Comprobante Imagen o PDF (opcional, máx. 5 MB)</span>
-                </label>
-                <input
-                  type="file"
-                  accept="image/*,application/pdf"
-                  disabled={!isOnline}
-                  onChange={(e) => setPayFile(e.target.files?.[0] || null)}
-                  className="w-full mt-1 text-slate-300 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:bg-slate-800 file:text-slate-200 hover:file:bg-slate-700 cursor-pointer disabled:opacity-50"
-                />
-                {!isOnline && (
-                  <p className="text-[10px] text-amber-400 mt-1">
-                    Sin conexión: registre el cobro con su referencia ahora; los archivos adjuntos requieren red.
-                  </p>
-                )}
-              </div>
-
-              <div>
-                <label className="text-slate-300 font-semibold">Observaciones (opcional)</label>
-                <input
-                  type="text"
-                  value={payObs}
-                  onChange={(e) => setPayObs(e.target.value)}
-                  placeholder="Detalle breve del cobro"
-                  className="w-full mt-1 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white outline-none min-h-[44px]"
-                />
-              </div>
-
-              <div className="flex items-center justify-end gap-2 pt-2">
+              <div className="shrink-0 flex items-center justify-end gap-2 px-5 py-3.5 border-t border-slate-800 bg-slate-950/80">
                 <button
                   type="button"
-                  onClick={() => setPaymentModalSale(null)}
-                  className="px-4 py-2.5 rounded-xl border border-slate-700 text-slate-300 hover:bg-slate-800 font-semibold min-h-[44px] cursor-pointer"
+                  onClick={closePaymentModal}
+                  disabled={isSavingPayment}
+                  className="px-4 py-2.5 rounded-xl border border-slate-700 bg-slate-800/80 text-slate-200 hover:bg-slate-700 font-semibold text-xs min-h-[44px] cursor-pointer disabled:opacity-50"
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
                   disabled={isSavingPayment}
-                  className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold min-h-[44px] cursor-pointer disabled:opacity-50"
+                  className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs min-h-[44px] cursor-pointer disabled:opacity-50"
                 >
                   {isSavingPayment ? 'Registrando...' : 'Confirmar Cobro'}
                 </button>

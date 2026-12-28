@@ -312,25 +312,33 @@ service cloud.firestore {
       allow delete: if isSuperAdmin();
     }
 
-    // 7.3 Proformas y Facturas Fiscales
+    // 7.3 Proformas y Facturas Fiscales (Exclusivo ADMIN / SUPERADMIN sin PIN; sin acceso público ni roles menores)
     match /billing_invoices/{invoiceId} {
-      allow read, write: if isAdmin() && isValidId(invoiceId);
+      allow get: if isAdmin() && isValidId(invoiceId);
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(invoiceId);
       allow delete: if isSuperAdmin();
     }
 
     match /proformas/{proformaId} {
-      allow read, write: if isAdmin() && isValidId(proformaId);
+      allow get: if isAdmin() && isValidId(proformaId);
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(proformaId);
       allow delete: if isSuperAdmin();
     }
 
     match /accounting_entries/{entryId} {
-      allow read, write: if isAdmin() && isValidId(entryId);
+      allow get: if isAdmin() && isValidId(entryId);
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(entryId);
       allow delete: if isSuperAdmin();
     }
 
-    // 7.4 Conciliación de Pagos y Cruce de Deudas
+    // 7.4 Conciliación de Pagos y Cruce de Deudas (Exclusivo ADMIN / SUPERADMIN sin PIN; sin acceso público ni roles menores)
     match /payment_reconciliations/{reconciliationId} {
-      allow read, write: if isAdmin() && isValidId(reconciliationId);
+      allow get: if isAdmin() && isValidId(reconciliationId);
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(reconciliationId);
       allow delete: if isSuperAdmin();
     }
 
@@ -349,7 +357,7 @@ service cloud.firestore {
     // 7.6 Compras y Cuentas por Pagar (CxP — ADMIN y SUPERADMIN sin PIN; VENDEDOR DENEGADO)
     match /supplier_terms/{entityId} {
       allow read: if isAdmin();
-      allow write: if isAdmin() && isValidId(entityId)
+      allow create, update: if isAdmin() && isValidId(entityId)
         && incoming().diasCalle is int && incoming().diasCalle >= 0 && incoming().diasCalle <= 365
         && incoming().diasGracia is int && incoming().diasGracia >= 0
         && incoming().tasaMoraPorcentaje is number
@@ -376,7 +384,7 @@ service cloud.firestore {
     // 7.7 Niveles Críticos y Alarmas de Insumos (VENDEDOR DENEGADO)
     match /supply_alert_configs/{itemId} {
       allow read: if isAdmin() || isObrero();
-      allow write: if isAdmin() && isValidId(itemId)
+      allow create, update: if isAdmin() && isValidId(itemId)
         && incoming().puntoCritico is number && incoming().puntoCritico >= 0
         && incoming().porcentajeAmarillo is number
         && incoming().porcentajeAmarillo >= 0 && incoming().porcentajeAmarillo <= 500;
@@ -390,7 +398,10 @@ service cloud.firestore {
     }
 
     match /report_jobs/{jobId} {
-      allow read, write: if isAdmin() && isValidId(jobId);
+      allow get: if isAdmin() && isValidId(jobId);
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(jobId);
+      allow delete: if isSuperAdmin();
     }
 
     // ==========================================
@@ -398,7 +409,9 @@ service cloud.firestore {
     // EXCLUSIVO ADMIN / SUPERADMIN (OBRERO Y VENDEDOR DENEGADOS)
     // ==========================================
     match /human_resources/{employeeId} {
-      allow read, write: if isAdmin() && isValidId(employeeId);
+      allow get: if isAdmin() && isValidId(employeeId);
+      allow list: if isAdmin();
+      allow create, update, delete: if isAdmin() && isValidId(employeeId);
     }
 
     // ==========================================

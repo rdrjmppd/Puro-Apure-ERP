@@ -3,7 +3,7 @@
  * Compartida entre el rol VENDEDOR (solo sus registros) y el seguimiento CRM (ADMIN/SUPERADMIN).
  */
 
-import React from 'react';
+import React, { useEffect } from 'react';
 import {
   AgendaCobranzaItem,
   CobroComercial,
@@ -73,11 +73,30 @@ export const VentaTrazabilidadModal: React.FC<VentaTrazabilidadModalProps> = ({
     .filter((a) => a.ventaId === venta.id || a.clienteId === venta.clienteId)
     .sort((a, b) => (b.fechaPlanificada || '').localeCompare(a.fechaPlanificada || ''));
 
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [onClose]);
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-xs">
+    <div
+      role="dialog"
+      aria-modal="true"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) {
+          onClose();
+        }
+      }}
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/80 backdrop-blur-xs"
+    >
       <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-4xl w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
         {/* Header */}
-        <div className="flex items-start justify-between gap-4 px-6 py-4 border-b border-slate-800 bg-slate-950/60">
+        <div className="shrink-0 flex items-start justify-between gap-4 px-6 py-4 border-b border-slate-800 bg-slate-950/60">
           <div className="space-y-1 min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <span className="text-[11px] font-mono text-slate-400 uppercase tracking-wider">
@@ -377,6 +396,26 @@ export const VentaTrazabilidadModal: React.FC<VentaTrazabilidadModalProps> = ({
               </div>
             )}
           </div>
+        </div>
+
+        {/* Sticky Footer */}
+        <div className="shrink-0 flex items-center justify-end gap-2 px-6 py-3.5 border-t border-slate-800 bg-slate-950/80">
+          {venta.saldoPendienteUSD > 0 && onRegisterPayment && (
+            <button
+              type="button"
+              onClick={() => onRegisterPayment(venta)}
+              className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs min-h-[44px] cursor-pointer"
+            >
+              Registrar Cobro
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2.5 rounded-xl border border-slate-700 bg-slate-800/80 hover:bg-slate-700 text-slate-200 font-semibold text-xs min-h-[44px] cursor-pointer"
+          >
+            Cerrar
+          </button>
         </div>
       </div>
     </div>

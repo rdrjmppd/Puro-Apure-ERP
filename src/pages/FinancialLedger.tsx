@@ -226,6 +226,8 @@ export const FinancialLedger: React.FC = () => {
   const [recTipoImpacto, setRecTipoImpacto] = useState<TipoImpactoConciliacion>('INGRESO_HOY');
   const [recObservaciones, setRecObservaciones] = useState('');
   const [recFiltroEstado, setRecFiltroEstado] = useState<'TODOS' | 'CONCILIADO' | 'PENDIENTE'>('TODOS');
+  const [recModalError, setRecModalError] = useState<string | null>(null);
+  const [isSavingReconciliation, setIsSavingReconciliation] = useState(false);
 
   // New Payment Form State (Fase 1 y 2 Spec-Driven)
   const [payDate, setPayDate] = useState(new Date().toISOString().split('T')[0]);
@@ -890,8 +892,27 @@ export const FinancialLedger: React.FC = () => {
     }
   };
 
+  const closeReconciliationModal = () => {
+    setShowReconciliationModal(false);
+    setRecModalError(null);
+    setIsSavingReconciliation(false);
+  };
+
+  useEffect(() => {
+    if (!showReconciliationModal) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !isSavingReconciliation) {
+        closeReconciliationModal();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [showReconciliationModal, isSavingReconciliation]);
+
   // Submódulo de Conciliación de Pagos (Fase 3 & 4)
   const handleOpenReconciliation = (invoice?: BillingInvoice) => {
+    setRecModalError(null);
+    setIsSavingReconciliation(false);
     if (invoice) {
       setRecFacturaId(invoice.id);
       setRecClienteNombre(invoice.customerName);
@@ -929,97 +950,106 @@ export const FinancialLedger: React.FC = () => {
 
   const handleSaveReconciliation = async (e: React.FormEvent) => {
     e.preventDefault();
+    setRecModalError(null);
+
     if (!recClienteNombre.trim()) {
-      notify('El nombre del cliente o razón social es obligatorio.', 'error');
+      const msg = 'El nombre del cliente o razón social es obligatorio.';
+      setRecModalError(msg);
+      notify(msg, 'error');
       return;
     }
     if (recMontoRecibido <= 0) {
-      notify('El monto recibido debe ser mayor a cero.', 'error');
+      const msg = 'El monto recibido debe ser mayor a cero.';
+      setRecModalError(msg);
+      notify(msg, 'error');
       return;
     }
     if (!recNumeroReferencia.trim()) {
-      notify('El número de referencia bancaria o soporte de pago es obligatorio.', 'error');
+      const msg = 'El número de referencia bancaria o soporte de pago es obligatorio.';
+      setRecModalError(msg);
+      notify(msg, 'error');
       return;
     }
 
-    const todayStr = new Date().toISOString().split('T')[0];
-    const effectiveRate = recDate !== todayStr
-      ? await FinanceService.fetchBcvRateForDate(recDate)
-      : (bcvRate > 0 ? bcvRate : 1);
-    const rate = effectiveRate > 0 ? effectiveRate : 1;
+    setIsSavingReconciliation(true);
+    try {
+      const todayStr = new Date().toISOString().split('T')[0];
+      const effectiveRate = recDate !== todayStr
+        ? await FinanceService.fetchBcvRateForDate(recDate)
+        : (bcvRate > 0 ? bcvRate : 1);
+      const rate = effectiveRate > 0 ? effectiveRate : 1;
 
-    const montoUSD = recMonedaRecibida === 'USD'
-      ? centsRound(recMontoRecibido)
-      : centsRound(recMontoRecibido / rate);
-    const montoVES = recMonedaRecibida === 'VES'
-      ? centsRound(recMontoRecibido)
-      : centsRound(montoUSD * rate);
+      const montoUSD = recMonedaRecibida === 'USD'
+        ? centsRound(recMontoRecibido)
+        : centsRound(recMontoRecibido / rate);
+      const montoVES = recMonedaRecibida === 'VES'
+        ? centsRound(recMontoRecibido)
+        : centsRound(montoUSD * rate);
 
-    const targetInvoice = invoices.find((inv) => inv.id === recFacturaId);
+      const targetInvoice = invoices.find((inv) => inv.id === recFacturaId);
 
-    // Deducción atómica de deuda sobre la proforma / factura
-    if (targetInvoice) {
-      const prevPending = targetInvoice.saldoPendienteUSD !== undefined ? targetInvoice.saldoPendienteUSD : targetInvoice.totalUSD;
-      const newPending = Math.max(0, centsRound(prevPending - montoUSD));
-      const newPaymentStatus = newPending <= 0.01 ? 'PAGADO' : 'PENDIENTE';
+      // Deducción atómica de deuda sobre la proforma / factura
+      if (targetInvoice) {
+        const prevPending = targetInvoice.saldoPendienteUSD !== undefined ? targetInvoice.saldoPendienteUSD : targetInvoice.totalUSD;
+        const newPending = Math.max(0, centsRound(prevPending - montoUSD));
+        const newPaymentStatus = newPending <= 0.01 ? 'PAGADO' : 'PENDIENTE';
 
-      // Actualizar amortización de cuotas si la proforma tiene cronograma
-      let updatedCuotas = targetInvoice.cuotasAmortizacion;
-      if (updatedCuotas && updatedCuotas.length > 0) {
-        let remainingPaymentUSD = montoUSD;
-        updatedCuotas = updatedCuotas.map((cuota) => {
-          if (cuota.estado === 'PENDIENTE' && remainingPaymentUSD > 0) {
-            if (remainingPaymentUSD >= cuota.montoUSD) {
-              remainingPaymentUSD = centsRound(remainingPaymentUSD - cuota.montoUSD);
-              return { ...cuota, estado: 'PAGADO' as const };
+        // Actualizar amortización de cuotas si la proforma tiene cronograma
+        let updatedCuotas = targetInvoice.cuotasAmortizacion;
+        if (updatedCuotas && updatedCuotas.length > 0) {
+          let remainingPaymentUSD = montoUSD;
+          updatedCuotas = updatedCuotas.map((cuota) => {
+            if (cuota.estado === 'PENDIENTE' && remainingPaymentUSD > 0) {
+              if (remainingPaymentUSD >= cuota.montoUSD) {
+                remainingPaymentUSD = centsRound(remainingPaymentUSD - cuota.montoUSD);
+                return { ...cuota, estado: 'PAGADO' as const };
+              }
             }
-          }
-          return cuota;
+            return cuota;
+          });
+        }
+
+        await FinanceService.saveInvoice({
+          ...targetInvoice,
+          saldoPendienteUSD: newPending,
+          paymentStatus: newPaymentStatus,
+          ...(updatedCuotas ? { cuotasAmortizacion: updatedCuotas } : {}),
         });
       }
 
-      await FinanceService.saveInvoice({
-        ...targetInvoice,
-        saldoPendienteUSD: newPending,
-        paymentStatus: newPaymentStatus,
-        cuotasAmortizacion: updatedCuotas,
-      });
-    }
+      // Creación del registro en payment_reconciliations con snapshot inmutable
+      const recId = `rec_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const newReconciliation: PaymentReconciliation = {
+        id: recId,
+        fecha: recDate,
+        modalidad: recModalidad,
+        metodoPago: recMetodoPago,
+        bancoPlataforma: recBancoPlataforma,
+        numeroReferencia: recNumeroReferencia.trim(),
+        clienteNombre: recClienteNombre.trim(),
+        clienteRif: recClienteRif.trim().toUpperCase(),
+        facturaId: recFacturaId || 'DIRECTO',
+        facturaNumero: targetInvoice?.invoiceNumber || (recFacturaId ? recFacturaId : 'DIRECTO'),
+        ...(recLoteId ? { loteId: recLoteId } : {}),
+        monedaRecibida: recMonedaRecibida,
+        montoRecibido: recMontoRecibido,
+        tasaBcv: rate,
+        montoUSD,
+        montoVES,
+        tipoImpacto: recTipoImpacto,
+        estado: 'CONCILIADO',
+        observaciones: recObservaciones.trim(),
+        snapshot: {
+          frozenRate: rate,
+          frozenUSD: montoUSD,
+          frozenVES: montoVES,
+          capturedAt: new Date().toISOString(),
+          source: 'Motor Conciliación Dual v3.0 (ACID Snapshot)',
+        },
+        createdAt: Date.now(),
+        createdBy: userProfile?.uid || 'user',
+      };
 
-    // Creación del registro en payment_reconciliations con snapshot inmutable
-    const recId = `rec_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-    const newReconciliation: PaymentReconciliation = {
-      id: recId,
-      fecha: recDate,
-      modalidad: recModalidad,
-      metodoPago: recMetodoPago,
-      bancoPlataforma: recBancoPlataforma,
-      numeroReferencia: recNumeroReferencia.trim(),
-      clienteNombre: recClienteNombre.trim(),
-      clienteRif: recClienteRif.trim().toUpperCase(),
-      facturaId: recFacturaId || 'DIRECTO',
-      facturaNumero: targetInvoice?.invoiceNumber || (recFacturaId ? recFacturaId : 'DIRECTO'),
-      loteId: recLoteId || undefined,
-      monedaRecibida: recMonedaRecibida,
-      montoRecibido: recMontoRecibido,
-      tasaBcv: rate,
-      montoUSD,
-      montoVES,
-      tipoImpacto: recTipoImpacto,
-      estado: 'CONCILIADO',
-      observaciones: recObservaciones.trim(),
-      snapshot: {
-        frozenRate: rate,
-        frozenUSD: montoUSD,
-        frozenVES: montoVES,
-        capturedAt: new Date().toISOString(),
-        source: 'Motor Conciliación Dual v3.0 (ACID Snapshot)',
-      },
-      createdAt: Date.now(),
-      createdBy: userProfile?.uid || 'user',
-    };
-
-    try {
       await FinanceService.saveReconciliation(newReconciliation);
       await FinanceService.registerPayment(
         {
@@ -1037,14 +1067,18 @@ export const FinancialLedger: React.FC = () => {
           bcvRate: rate,
           isReconciled: true,
           modalidadTransaccion: recModalidad,
-          detalleProducto: targetInvoice?.detalleProducto,
+          ...(targetInvoice?.detalleProducto ? { detalleProducto: targetInvoice.detalleProducto } : {}),
         },
         userProfile?.uid || 'user'
       );
-      setShowReconciliationModal(false);
+      closeReconciliationModal();
       notify(`Conciliación de pago ${recNumeroReferencia} procesada exitosamente ($${montoUSD} USD / Bs. ${montoVES}).`);
     } catch (err: unknown) {
-      notify(err instanceof Error ? err.message : 'Error al registrar conciliación.', 'error');
+      const msg = err instanceof Error ? err.message : 'Error al registrar conciliación.';
+      setRecModalError(msg);
+      notify(msg, 'error');
+    } finally {
+      setIsSavingReconciliation(false);
     }
   };
 
@@ -2629,33 +2663,55 @@ export const FinancialLedger: React.FC = () => {
       )}
       {/* Modal: Conciliación de Pagos / Abono a Crédito (Fase 3 & 4) */}
       {showReconciliationModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 overflow-y-auto">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="reconciliation-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !isSavingReconciliation) {
+              closeReconciliationModal();
+            }
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-3 sm:p-4"
+        >
           <form
             onSubmit={handleSaveReconciliation}
-            className="bg-slate-900 border border-purple-500/50 rounded-3xl p-6 max-w-xl w-full shadow-2xl space-y-4 my-8 animate-fadeIn"
+            className="bg-slate-900 border border-purple-500/50 rounded-3xl max-w-xl w-full max-h-[90vh] flex flex-col shadow-2xl overflow-hidden animate-fadeIn"
           >
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-              <div className="flex items-center gap-2">
-                <div className="w-8 h-8 rounded-lg bg-purple-950 text-purple-400 flex items-center justify-center border border-purple-800">
+            <div className="shrink-0 flex items-center justify-between gap-3 px-6 py-4 border-b border-slate-800 bg-slate-950/60">
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="w-8 h-8 rounded-lg bg-purple-950 text-purple-400 flex items-center justify-center border border-purple-800 shrink-0">
                   <Receipt className="w-4 h-4" />
                 </div>
-                <div>
-                  <h3 className="text-sm font-bold text-white uppercase tracking-wider">
+                <div className="min-w-0">
+                  <h3 id="reconciliation-modal-title" className="text-sm font-bold text-white uppercase tracking-wider truncate">
                     Registrar Conciliación de Pago / Abono
                   </h3>
-                  <span className="text-[10px] text-slate-400">
+                  <span className="text-[10px] text-slate-400 block truncate">
                     Cruce atómico contra facturación y libro mayor bimonetario
                   </span>
                 </div>
               </div>
               <button
                 type="button"
-                onClick={() => setShowReconciliationModal(false)}
-                className="text-slate-400 hover:text-white"
+                onClick={closeReconciliationModal}
+                aria-label="Cerrar conciliación"
+                className="shrink-0 p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white cursor-pointer min-h-[40px] min-w-[40px] flex items-center justify-center"
               >
                 ✕
               </button>
             </div>
+
+            <div className="p-6 space-y-4 overflow-y-auto flex-1">
+              {recModalError && (
+                <div
+                  role="alert"
+                  className="p-3 rounded-xl bg-red-950/80 border border-red-500/60 text-red-200 text-xs flex items-start gap-2"
+                >
+                  <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                  <span className="leading-relaxed">{recModalError}</span>
+                </div>
+              )}
 
             {/* Selector de Factura a Conciliar */}
             <div className="space-y-1">
@@ -2892,22 +2948,25 @@ export const FinancialLedger: React.FC = () => {
               />
             </div>
 
-            {/* Botones de Acción */}
-            <div className="flex justify-end gap-2 pt-3 border-t border-slate-800">
+            </div>
+
+            {/* Botones de Acción (Footer fijo siempre visible) */}
+            <div className="shrink-0 flex justify-end gap-2 px-6 py-4 border-t border-slate-800 bg-slate-950/80">
               <button
                 type="button"
-                onClick={() => setShowReconciliationModal(false)}
-                className="px-4 py-2 rounded-xl bg-slate-800 text-slate-300 hover:bg-slate-700 text-xs transition"
+                onClick={closeReconciliationModal}
+                disabled={isSavingReconciliation}
+                className="px-4 py-2.5 rounded-xl bg-slate-800 border border-slate-700 text-slate-200 hover:bg-slate-700 text-xs font-semibold min-h-[44px] transition cursor-pointer disabled:opacity-50"
               >
                 Cancelar
               </button>
               <button
                 type="submit"
-                disabled={recMontoRecibido <= 0 || !recNumeroReferencia.trim()}
-                className="px-5 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 disabled:opacity-50 text-white font-bold text-xs transition flex items-center gap-1.5 shadow-lg shadow-purple-950/50"
+                disabled={isSavingReconciliation || recMontoRecibido <= 0 || !recNumeroReferencia.trim()}
+                className="px-5 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-500 disabled:opacity-50 text-white font-bold text-xs min-h-[44px] transition flex items-center gap-1.5 shadow-lg shadow-purple-950/50 cursor-pointer"
               >
                 <CheckCheck className="w-4 h-4" />
-                <span>Procesar y Conciliar Pago</span>
+                <span>{isSavingReconciliation ? 'Procesando...' : 'Procesar y Conciliar Pago'}</span>
               </button>
             </div>
           </form>
